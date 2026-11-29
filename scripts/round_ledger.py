@@ -139,3 +139,46 @@ def pending_block_message() -> str:
     lines.append("　　　或退出留痕：… --objects … --search-log … --dedup-log … --reason …")
     lines.append("同一批多链接：本轮首次抓取加 --batch，一次放行。")
     return "\n".join(lines)
+
+
+def updates_path() -> Path:
+    """本轮「哪些 id 是覆盖更新」的暂存文件，与账本同目录，关账时消费一次。"""
+    return ledger_path().parent / "updates.json"
+
+
+def _load_updates(path: Path) -> dict:
+    if not path.exists():
+        return {"ids": []}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"ids": []}
+    if not isinstance(data, dict):
+        return {"ids": []}
+    return {"ids": [x for x in (data.get("ids") or []) if isinstance(x, str) and x]}
+
+
+def record_update(memo_id: str) -> None:
+    """记下这一轮覆盖更新了哪张卡。
+
+    账本该字段只能靠人记得加 `--updated` 才写得进去，漏一次就把更新卡记成新建，
+    报告的分段随之错位——云端看不出区别，事后只有账本这一个判据。所以写云这一手
+    （publish 走了 `--update-id` 的分支）自己留痕，关账时据此核对。
+    """
+    if not memo_id:
+        return
+    path = updates_path()
+    data = _load_updates(path)
+    if memo_id not in data["ids"]:
+        data["ids"].append(memo_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def peek_updates() -> list[str]:
+    """只看不清：关账被拦时标记要留在原处，等补上 `--updated` 再消费。"""
+    return _load_updates(updates_path())["ids"]
+
+
+def clear_updates() -> None:
+    updates_path().unlink(missing_ok=True)

@@ -186,7 +186,7 @@ description: Use when the user sends a link, asks to save an article, clip a web
 ### 6. 判断
 四选一：无命中→新建；完全重复→更新；同事件→合并（H8–H10）；确实都不成立→退出（条件见 H6c）。
 
-**关账（阻塞）**：两端都跑 `exit_confirm.py --url <链接> --objects "…"`——退出附 `--search-log/--dedup-log/--reason`，建卡用 `--published "id,…"`，更新既有卡再单列 `--updated`。未关账拦住下次抓取。
+**关账（阻塞）**：两端都跑 `exit_confirm.py --url <链接> --objects "…"`——退出附 `--search-log/--dedup-log/--reason`，建卡用 `--published "id,…"`，更新既有卡**必须**再单列 `--updated`。`--updated` 漏写不是提示级问题：账本会把更新卡记成新建，报告只能把它塞进「新建：」段，读者看到的就是「这张是新卡」。`publish` 走 `--update-id` 分支时会自己留痕，关账时据此核对，漏写直接拦下。未关账拦住下次抓取。
 
 ### 7. 写作
 按 H14。

@@ -1090,6 +1090,18 @@ def write_one(run, draft: str, verify: str, *, update_id: str = "",
         if code != 0:
             res["code"] = code
             return res
+        # 写云之后立刻留痕「这张是覆盖更新」：账本的 updated 字段只能靠人记得传
+        # `--updated` 才写得进去，漏一次就把更新卡记成新建，报告分段随之错位。
+        # 云端看不出新建与更新的区别，事后只剩账本一个判据，所以这里自己记。
+        try:
+            updated_ids = {x.strip() for x in (update_id or "").split(",") if x.strip()}
+            if memo_id:
+                updated_ids.add(memo_id)
+            import round_ledger
+            for one in updated_ids:
+                round_ledger.record_update(one)
+        except Exception as exc:  # noqa: BLE001 — 留痕失败不该把已写成的卡判成失败
+            print(f"[提示] 更新留痕没写成：{exc}", file=sys.stderr)
     else:
         # 建卡路：只发一次
         code, memo_id, reused = _create_card(run, body, prefix)
