@@ -524,6 +524,28 @@ def _check_ascii_subscript(lines):
             f"不要用下划线拼下标（H14）")
 
 
+# 5.14) 题库 / 试卷语境（ERR）：题目结构信息只属于载体（H35）。
+# 判据只认答题语境词本身，不看去处是否提到试卷——「按字母指选项」「本题」这类
+# 自指一旦出现，说明正文写的是题而不是概念。刻意不收裸「选项」「正确率」「解析」：
+# 产品可选项、识别正确率、解析解都是正常概念内容，纳入会逼人改写术语。
+QUIZ_CONTEXT_PATTERNS = [
+    (re.compile(r"正确答案|标准答案|参考答案"), "答案口径"),
+    (re.compile(r"(?:全站|答题|做题)正确率|易错项|易错选项|高频错项"), "统计口径"),
+    (re.compile(r"本题|此题|该题|题干|题目问|这道题|该选项"), "题目自指"),
+    (re.compile(r"选项\s*[A-Da-d](?![A-Za-z0-9])|四个选项|排除项|干扰项"), "选项指代"),
+    (re.compile(r"单选题|多选题|判断题|不定项选择"), "题型标识"),
+    (re.compile(r"答题(?:时间|时长|用时|速度)"), "答题过程"),
+]
+
+
+def _check_quiz_context(content):
+    """5.14) 题库 / 试卷语境（ERR）：题目结构信息归载体，正文只写概念本身。"""
+    labels = [label for pat, label in QUIZ_CONTEXT_PATTERNS if pat.search(content)]
+    if labels:
+        err("正文含题库 / 试卷语境（" + "、".join(dict.fromkeys(labels)) +
+            "）：题目结构归载体，卡片只写被问到的那一个概念（H35）")
+
+
 def _check_carrier(lines):
     """5.6) 卡片载体元信息（ERR/WARN）：截图 / 讲义 / 页码 / UP主 等取材交代，含概念名行的载体词提示。"""
     # 5.6) 卡片载体元信息检测（ERR）
@@ -1372,6 +1394,7 @@ def check(content):
     _check_status_line(lines)             # 5.5) 旧格式状态行
     _check_ascii_subscript(lines)         # 5.13) ASCII 下标（云端转义）
     _check_carrier(lines)                 # 5.6) 载体元信息
+    _check_quiz_context(content)          # 5.14) 题库 / 试卷语境
     _check_event_source(lines)            # 5.8) 事件来源信息
     _check_bracket_signature(lines)       # 5.11) 括号署名
     _check_template_echo(content, lines)  # 5.7) 模板前缀回显

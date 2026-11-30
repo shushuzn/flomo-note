@@ -245,8 +245,33 @@ def wait_turn() -> float:
     delay = send_at - time.time()
     if delay > 0:
         time.sleep(delay)
+        _record_actual_send()
         return delay
+    _record_actual_send()
     return 0.0
+
+
+def _record_actual_send() -> None:
+    """把**实际**发送时刻写回共享时间表。
+
+    时间表原先只存「计划发送时刻」，而 sleep 会略过头：下一次调用以计划时刻为基准
+    排位，间隔就被过头的部分吃掉（实测可以短到 0.228 秒）。改记实际时刻后，
+    相邻两次的间隔才真正等于 gap。抢不到互斥就跳过——宁可偶尔短一点，也不阻塞调用。
+    """
+    state = _rate_dir() / "last.json"
+    mutex = _rate_dir() / "pacing.lock"
+    try:
+        fd = os.open(mutex, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except (FileExistsError, OSError):
+        return
+    try:
+        state.write_text(json.dumps({"last": time.time(), "pid": os.getpid()}), encoding="utf-8")
+    except OSError:
+        pass
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+            mutex.unlink()
 
 
 def _write_lock_dir() -> Path:
