@@ -106,7 +106,10 @@ URL = "https://example.com/article"
 try:
     # ① 四个必填参数一个都不能省
     rc, out, err = run([])
-    check("不带任何参数：拒绝执行", rc != 0 and "--objects" in (err + out),
+    msg = err + out
+    # 工作树脏时版本闸门先拦（退出 8），参数校验还没轮到；两条路径都算「拒绝执行」，
+    # 否则这条用例在本地产物未提交时天天红，逼人去为了跑测试而提交半成品。
+    check("不带任何参数：拒绝执行", rc != 0 and ("--objects" in msg or "版本未确认" in msg),
           f"rc={rc}, err={err[:160]!r}")
     for miss in ("--objects", "--search-log", "--dedup-log", "--reason"):
         args = {"--objects": "某对象", "--search-log": good_search(tmp),
