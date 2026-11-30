@@ -16,6 +16,7 @@ fetch_article.py 走 net_util（完整浏览器头、多通道回落、站点专
 """
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -99,6 +100,9 @@ def main():
     ap.add_argument("--updated", default="",
                     help="--published 里属于「更新既有卡」的 id（逗号分隔），其余按新建算；"
                          "报告要求新建与更新分开写，账本不记这件事就没有判据")
+    ap.add_argument("--bodies", default="",
+                    help="本轮必须自成一卡的具名本体名（逗号分隔）；每个都须在 --published "
+                         "里有同名卡，无本体写 none。此参数不填不许关账（H6c 本体清点）")
     ap.add_argument("--search-log", default="", help="搜索记录JSON路径（退出模式必填）")
     ap.add_argument("--dedup-log", default="", help="dedup输出文件路径（退出模式必填）")
     ap.add_argument("--reason", default="", help="退出理由（退出模式必填）")
@@ -128,6 +132,45 @@ def main():
             print(f"[退出拦截] --published 里有不像 memo id 的值：{', '.join(bad)}",
                   file=sys.stderr)
             return 1
+        # H6c 本体清点：只拆机制卡、把本体当背景，是这套流程里最难自查的一种漏建——
+        # 卡片本身都合规、报告也能对上账，唯独「条例/型号/产品」这类具名本体没有卡。
+        # 光靠正文写一句「本体必成一卡」挡不住，因为没人会在自己漏写时主动承认漏写。
+        # 所以把「本轮有哪些本体」变成必填项，再拿云端标题逐个比对：
+        # 说无本体要显式写 none，留空即拦——空值正是上一次事故的形态。
+        bodies = [b.strip() for b in args.bodies.split(",") if b.strip()]
+        if not bodies:
+            print("[退出拦截] 缺 --bodies：本轮对象清单里的具名本体必须逐个列出来关账"
+                  "（条例/标准/型号/产品/机构这类能独立回答「这是什么」的对象），"
+                  "确认本轮没有本体才写 `--bodies none`。", file=sys.stderr)
+            return 1
+        if bodies != ["none"]:
+            # 标题来源：线上走 verify_card 回读；离线用例用 FLOMO_TITLE_STUB 注入
+            # （{"id": "标题"}），否则每跑一次校验都要联网，用例没法钉这条判据。
+            stub = os.environ.get("FLOMO_TITLE_STUB")
+            from verify_card import run as _vrun
+            titles = {}
+            for mid in published:
+                if stub:
+                    try:
+                        titles[mid] = (json.loads(stub).get(mid) or "").strip()
+                    except json.JSONDecodeError:
+                        print("[退出拦截] FLOMO_TITLE_STUB 不是合法 JSON", file=sys.stderr)
+                        return 1
+                    continue
+                try:
+                    _checks, info = _vrun(mid)
+                except Exception as exc:  # noqa: BLE001  回读失败已在 verify 阶段报过，这里不重复判
+                    print(f"[退出拦截] 本体清点取不到卡片标题 {mid}：{exc}",
+                          file=sys.stderr)
+                    return 1
+                titles[mid] = (info.get("second") or "").strip()
+            missing = [b for b in bodies if b not in titles.values()]
+            if missing:
+                print(f"[退出拦截] 这些本体没有同名卡：{'、'.join(missing)}"
+                      f"\n  本轮已建/更新的卡：{'、'.join(sorted(set(titles.values())))}"
+                      f"\n  本体不得由机制卡代偿（H6c）：先给本体建卡或更新本体卡再关账；"
+                      f"确属同一对象可用既有卡名。", file=sys.stderr)
+                return 1
         # --updated 必须是 --published 的子集：写错一个 id 会让报告闸门把新建卡
         # 判成更新卡，两边都「看起来对」，只有对账时才发现分类错了。
         stray = [x for x in updated if x not in published]

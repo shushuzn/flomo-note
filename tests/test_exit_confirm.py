@@ -226,12 +226,13 @@ try:
           pub_rc == 1 and "--objects" in pub_err,
           f"rc={pub_rc}, err={pub_err[:160]!r}")
     pub_rc, pub_out, pub_err = run(["--url", URL, "--objects", "对象甲,对象乙",
-                                   "--published", "MjY0MDk0NDkw,MjY0MDk0NTEy"])
+                                   "--published", "MjY0MDk0NDkw,MjY0MDk0NTEy",
+                                   "--bodies", "none"])
     check("建卡关账：带 --published 直接关闭",
           pub_rc == 0 and "建卡 2 张" in pub_out and not _lm.pending(),
           f"rc={pub_rc}, out={pub_out[:160]!r}, err={pub_err[:160]!r}")
     bad_rc, _, bad_err = run(["--url", URL, "--objects", "对象甲",
-                              "--published", "not-an-id!"])
+                              "--published", "not-an-id!", "--bodies", "none"])
     check("--published 里不像 id 的值被拦", bad_rc == 1 and "不像" in bad_err,
           f"rc={bad_rc}, err={bad_err[:160]!r}")
 
@@ -241,7 +242,7 @@ try:
     _lm.open_round(URL, "/tmp/x.txt")
     stray_rc, _, stray_err = run(["--url", URL, "--objects", "对象甲",
                                  "--published", "MjY0MDk0NDkw,MjY0MDk0NTEy",
-                                 "--updated", "MjYwMDAwMDAw"])
+                                 "--updated", "MjYwMDAwMDAw", "--bodies", "none"])
     check("--updated 里的 id 不在 --published 中被拦",
           stray_rc == 1 and "不在 --published" in stray_err,
           f"rc={stray_rc}, err={stray_err[:160]!r}")
@@ -249,7 +250,7 @@ try:
     _lm.open_round(URL, "/tmp/x.txt")
     up_rc, up_out, up_err = run(["--url", URL, "--objects", "对象甲",
                                 "--published", "MjY0MDk0NDkw,MjY0MDk0NTEy",
-                                "--updated", "MjY0MDk0NTEy"])
+                                "--updated", "MjY0MDk0NTEy", "--bodies", "none"])
     rows = json.loads(LEDGER.read_text(encoding="utf-8"))["rounds"]
     last = [r for r in rows if r.get("url") == URL and r.get("closed_at")][-1]
     check("--updated 落进账本且报出新建/更新拆分",
@@ -257,6 +258,39 @@ try:
           and "新建 1 / 更新 1" in up_out,
           f"rc={up_rc}, updated={last.get('updated')!r}, out={up_out[:160]!r}, "
           f"err={up_err[:160]!r}")
+
+    # 本体清点（H6c）：只拆机制卡、把本体当背景，是最难自查的一种漏建。判据落在
+    # 「--bodies 必填 + 每项须在 --published 里有同名卡」，故三条分支都要钉住。
+    _lm.open_round(URL, "/tmp/x.txt")
+    nb_rc, _, nb_err = run(["--url", URL, "--objects", "某条例",
+                            "--published", "MjY0MDk0NDkw"])
+    check("--bodies 留空被拦（空值正是漏建的形态）",
+          nb_rc == 1 and "--bodies" in nb_err, f"rc={nb_rc}, err={nb_err[:160]!r}")
+    _lm.open_round(URL, "/tmp/x.txt")
+    ok_rc, ok_out, _ = run(["--url", URL, "--objects", "某机制", "--bodies", "none",
+                            "--published", "MjY0MDk0NDkw"])
+    check("显式写 --bodies none 放行", ok_rc == 0 and "建卡 1 张" in ok_out,
+          f"rc={ok_rc}, out={ok_out[:160]!r}")
+    for stub, want, label in (
+        ({"MjY0MDk0NDkw": "某机制"}, 1, "本体只在机制卡里：拦"),
+        ({"MjY0MDk0NDkw": "某条例"}, 0, "本体有同名卡：放行"),
+    ):
+        _lm.open_round(URL, "/tmp/x.txt")
+        env_patch = {"FLOMO_TITLE_STUB": json.dumps(stub, ensure_ascii=False)}
+        old = {k: os.environ.get(k) for k in env_patch}
+        os.environ.update(env_patch)
+        try:
+            b_rc, b_out, b_err = run(["--url", URL, "--objects", "某条例",
+                                      "--bodies", "某条例",
+                                      "--published", "MjY0MDk0NDkw"])
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        check(f"本体清点：{label}", b_rc == want,
+              f"rc={b_rc}, out={b_out[:160]!r}, err={b_err[:160]!r}")
 
     print("---")
     print("全部通过" if all(RESULTS) else "存在失败用例")
