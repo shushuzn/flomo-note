@@ -105,6 +105,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 import cli_util as CLI  # noqa: E402
 import flomo_client as FC  # noqa: E402
+import receipt_util  # noqa: E402 — 兄弟模块，须先补 sys.path
 
 # 覆盖差异逐行列出，超过这个行数只列前 N 行 + 提示剩余
 DIFF_SHOW = 80
@@ -1008,6 +1009,22 @@ def precheck(run, draft: str, verify: str, skip_web: bool, update_id: str = "",
         print("[失败] 闸门未过（退出码非 0），未写云——先按上面的失败项修卡", file=sys.stderr)
         return 2
     print("[通过] 闸门")
+
+    # ①b 检索回执：闸门只核「search_url 抓得到、页面里有这个词」，两条都能靠手填
+    # 一个猜得到的文档页地址满足——那正是此前连过多轮的空子。回执证明地址是搜来的。
+    if verify and not skip_web:
+        _step(prefix + "①b 检索回执 receipt_util")
+        try:
+            data = json.loads(Path(verify).read_text(encoding="utf-8-sig"))
+            problems = receipt_util.check_terms(data.get("terms") or [])
+        except (OSError, json.JSONDecodeError):
+            problems = []
+        if problems:
+            for item in problems:
+                print(f"[阻塞] {item}", file=sys.stderr)
+            print("[失败] 检索回执没过，未写云——先把查询真跑一遍再写卡", file=sys.stderr)
+            return 2
+        print("[通过] 检索回执")
 
     _step(prefix + "② 文本质检 validate_memo")
     code, out, err = run([PY, str(SCRIPT_DIR / "validate_memo.py"), "--file", draft])

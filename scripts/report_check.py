@@ -355,6 +355,17 @@ def main(argv=None) -> int:
                 errors.append(
                     f"「异常」这一行 {_cjk_len(ln)} 字，超过上限 {SENTENCE_LIMIT} 字")
 
+    # ---- 3d. 说明段不得把更新并进建卡总数 ----
+    # 「建了 N 张卡，更新 1 张」这类句式，读起来是「N 张里有 1 张是更新」，
+    # 或「更新只是建卡的一部分」；新建与更新是两种动作，必须分开计数。
+    if updated_ids:
+        import re as _re
+        mixed = _re.search(r"(建了|共建|合计建|一共建)\s*[0-9０-９一二三四五六七八九十两]+\s*张", prose)
+        if mixed:
+            errors.append(
+                f"说明段用「{mixed.group(0)}」把更新并进建卡总数——新建与更新分开写"
+                f"（如「新建 X 张，更新 Y 张」）")
+
     # ---- 4. 说明段长度 ----
     limit = _prose_limit(max(1, len(ids)))
     if plen > limit:

@@ -112,6 +112,7 @@ flomo-note/
 | `mcp_contract.py` | 核对 `flomo_client.FLOMO_MCP_TOOLS` 与云端 `tools/list` 是否一致：工具集合、每个工具的参数名、必填项三样逐项比，有漂移非 0 退出。抄本是给外部审计看的事实来源，服务端加参数/去工具时它不会自己变（`additionalProperties: false` 下照旧抄本传参会被拒），改完抄本就跑它 |
 | `dedup.py` | 查重执行器：每个关键词单独调一次、id 去重后分批取全文；`--id` 走复盘路、`--ids` 点名读全文 |
 | `sop_gate.py` | 流程闸门：代跑标签核对 / 查重两路 / 复盘三路，校验验证留痕，全过后落带正文指纹的凭证 |
+| `receipt_util.py` | 检索回执（`.workbuddy/search_receipts.json`）：`search_web.py` 每跑一次把查询词、引擎与结果地址记一条，平台搜索用 `--import` 记入同一份。写卡与退出时 `search_url` 必须能在有效期内（默认 24 小时）的回执里找到——手填一个猜得到的文档页地址也能抓得到、页面里也有那个词，光靠 HTTP 校验挡不住 |
 | `exit_confirm.py` | 轮次关账闸门，两种出口：退出须交对象清单、搜索记录、查重输出、理由四样，缺一即非 0；建卡传 `--published "id,…"` 直接关账。未关账的素材会拦住下一次抓取 |
 | `report_check.py` | 报告环节的闸门：按账本 `--published` 的 id 回读云端，对账逐卡明细条数、id／概念名／标签／字数与说明段长度，不过即非 0——防「卡片全对、报告漏发半句」 |
 | `round_ledger.py` | 抓取轮次的开/关账本（`.workbuddy/rounds.json`）：`fetch_article` 开账、`exit_confirm` 关账，`pending()` 给拦截文案。测试可用 `FLOMO_ROUND_LEDGER` 指到临时文件 |

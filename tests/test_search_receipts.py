@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""检索回执回归用例（离线，不联网）。
+
+钉住一件事：`search_url` 必须是搜来的，不能是猜出来的文档页地址。
+旧闸门只校验「抓得到」「页面里有这个词」——docs.python.org 这种随手能猜到的地址
+两条都满足，于是凭证全绿而一次检索都没做。回执把这件事从「自述」改成「举证」。
+退出码 0 = 全部通过。
+"""
+
+COVERS = ("receipt_util",)
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import receipt_util
+
+RESULTS = []
+
+
+def check(label, ok, detail=""):
+    RESULTS.append(ok)
+    line = f"{'PASS' if ok else 'FAIL'}  {label}"
+    if not ok and detail:
+        line += f"\n      {detail}"
+    print(line)
+
+
+tmp = Path(tempfile.mkdtemp(prefix="receipts_"))
+os.environ["FLOMO_RECEIPT_PATH"] = str(tmp / "search_receipts.json")
+
+try:
+    # ① 记一条回执后，地址可被认到
+    receipt_util.add("某合金相 定义", [
+        {"title": "某合金相 - 材料百科", "url": "https://example.org/a", "snippet": "某合金相是..."},
+    ], engine="bing")
+    ok, why = receipt_util.find_url("https://example.org/a")
+    check("记入回执后地址被认到", ok, why)
+
+    # ② 协议、www.、末尾斜杠、锚点不参与比对（同一页的不同写法算同一页）
+    ok, why = receipt_util.find_url("http://www.example.org/a/#top")
+    check("同一地址的不同写法算命中", ok, why)
+
+    # ③ 查询串保留：?id=1199 与 ?id=1200 是两份材料，不得互相顶替
+    receipt_util.add("某通知", [
+        {"title": "通知 1199", "url": "https://example.org/doc?id=1199"},
+    ], engine="baidu")
+    ok, _ = receipt_util.find_url("https://example.org/doc?id=1199")
+    ok2, why2 = receipt_util.find_url("https://example.org/doc?id=1200")
+    check("查询串相同才命中", ok and not ok2, why2)
+
+    # ④ 手填的文档页（从没搜过）必须认不到——这正是要拦的形态
+    ok, why = receipt_util.find_url("https://docs.python.org/zh-cn/3/library/ssl.html")
+    check("没搜过的文档页认不到", not ok, why)
+
+    # ⑤ 过期回执失效：昨天的搜索结果不给今天的卡作证
+    old = tmp / "old.json"
+    old.write_text(json.dumps({"receipts": [{
+        "ts": int(time.time()) - 72 * 3600, "query": "旧查询", "source": "test",
+        "results": [{"title": "旧页", "url": "https://example.org/old"}]}]},
+        ensure_ascii=False), encoding="utf-8")
+    ok, why = receipt_util.find_url("https://example.org/old", path=old)
+    check("过期回执失效", not ok and "小时前" in why, why)
+
+    # ⑥ 空回执与空地址都不假装通过
+    ok, why = receipt_util.find_url("https://example.org/a", path=tmp / "none.json")
+    check("没有回执文件即不通过", not ok, why)
+    ok, why = receipt_util.find_url("")
+    check("空地址不通过", not ok, why)
+
+    # ⑦ 平台搜索结果用 --import 记入，与手填地址区分开
+    src = tmp / "platform.json"
+    src.write_text(json.dumps({"results": [
+        {"title": "平台结果", "url": "https://example.org/platform", "snippet": "平台摘要"}]},
+        ensure_ascii=False), encoding="utf-8")
+    env = {**os.environ, "FLOMO_RECEIPT_PATH": str(tmp / "import_receipts.json")}
+    p = subprocess.run([sys.executable, str(ROOT / "scripts" / "search_web.py"),
+                        "--import", str(src), "--query", "平台查询词"],
+                       cwd=ROOT, capture_output=True, timeout=60, env=env)
+    check("--import 记入成功", p.returncode == 0,
+          (p.stdout + p.stderr).decode("utf-8", "replace")[:160])
+    ok, why = receipt_util.find_url("https://example.org/platform",
+                                    path=tmp / "import_receipts.json")
+    check("平台结果记入后可被认到", ok, why)
+
+    # ⑧ --import 缺 --query 必须拒绝：没有查询词的回执证明不了搜的是什么
+    p = subprocess.run([sys.executable, str(ROOT / "scripts" / "search_web.py"),
+                        "--import", str(src)], cwd=ROOT, capture_output=True, timeout=60, env=env)
+    check("--import 缺查询词被拒", p.returncode != 0,
+          (p.stdout + p.stderr).decode("utf-8", "replace")[:160])
+
+    # ⑨ check_terms 把问题逐条报出来（写卡闸门直接用它）
+    problems = receipt_util.check_terms([
+        {"term": "甲", "search_url": "https://example.org/a"},
+        {"term": "乙", "search_url": "https://docs.python.org/zh-cn/3/library/ssl.html"},
+        {"term": "丙", "search_url": ""},
+    ])
+    check("check_terms 逐条报出问题", len(problems) == 2
+          and "回执" in problems[0] and "缺 search_url" in problems[1],
+          " / ".join(problems)[:200])
+finally:
+    os.environ.pop("FLOMO_RECEIPT_PATH", None)
+
+failed = RESULTS.count(False)
+if failed:
+    print(f"[结果] {failed} 项失败")
+    sys.exit(1)
+print("[结果] 全过")

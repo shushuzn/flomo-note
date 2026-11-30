@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import receipt_util
 import round_ledger
 
 
@@ -220,6 +221,14 @@ def main():
                 continue
             if not title:
                 errors.append(f"术语 {term} 缺 title")
+                continue
+
+            ok, why = receipt_util.find_url(url)
+            if not ok:
+                errors.append(
+                    f"术语 {term} 的search_url 不在检索回执里（{why}）: {url}——"
+                    f"先把查询真跑一遍 search_web.py（平台结果用 --import 记入）再留痕"
+                )
                 continue
 
             if args.skip_fetch:

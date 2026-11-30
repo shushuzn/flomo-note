@@ -245,7 +245,7 @@ def _run_all() -> int:
     mixed_ids = ["MjY0MTIzNTAw", "MjY0MTIzNTMw", "MjY0MTIzNTQw"]
     _prepare(mixed_ids, updated=["MjY0MTIzNTQw"])
     mixed = (
-        "建了 3 张卡，更新 1 张。\n\n"
+        "新建 2 张，更新 1 张。\n\n"
         "新建：\n"
         "- 蓝图（Blueprints）：引擎里搭逻辑的节点图。MjY0MTIzNTAw，#产业/游戏，实测 444 字\n"
         "- Verse：新语言，记它的类型系统。"

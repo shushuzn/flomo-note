@@ -43,6 +43,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import net_util
+import receipt_util
 from cli_util import Opt, UsageError, cli_entry, parse_options
 
 DEFAULT_ENGINES = ("sogou", "bing", "baidu")
@@ -298,12 +299,41 @@ _OPTS = [
     Opt("--via", "via", default="auto"),
     Opt("--json", "json_out", default=None),
     Opt("--max-results", "max_results", "int", low=1, default=6),
+    # 平台搜索（宿主提供的 web_search 之类）拿到的结果不是本脚本抓的，但同样算真检索：
+    # 把结果存成 JSON 用 --import 记回执，写卡时才能与手填的文档页地址区分开。
+    Opt("--import", "import_file", default=None),
+    Opt("--query", "query_opt", default=None),
 ]
+
+
+def _import_receipt(ns) -> int:
+    """把平台搜索的结果记成回执（不联网、不判相关性，由调用方负责原样转录）。"""
+    path = Path(ns["import_file"])
+    if not path.exists():
+        raise UsageError(f"--import 指向的文件不存在：{path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as e:
+        raise UsageError(f"--import 文件不是合法 JSON：{e}") from e
+    results = data.get("results") if isinstance(data, dict) else data
+    if not isinstance(results, list) or not results:
+        raise UsageError("--import 文件里没有 results 数组（每条至少要有 title 与 url）")
+    query = str(ns["query_opt"] or (data.get("query") if isinstance(data, dict) else "") or "").strip()
+    if not query:
+        raise UsageError("--import 必须同时给 --query \"<查询词>\"，否则回执证明不了搜的是什么")
+    kept = [r for r in results if isinstance(r, dict) and str(r.get("url") or "").strip()]
+    if not kept:
+        raise UsageError("--import 的 results 里没有带 url 的条目")
+    out = receipt_util.add(query, kept, source="import", via="platform")
+    print(f"[回执] 已记入 {len(kept)} 条（{query}）→ {out}")
+    return 0
 
 
 def main(argv=None) -> int:
     args = sys.argv[1:] if argv is None else argv
     ns, pos = parse_options(args, _OPTS, positional_ok=True)
+    if ns["import_file"]:
+        return _import_receipt(ns)
     if not pos:
         raise UsageError("缺查询词：python scripts/search_web.py \"<查询词>\" [选项]")
     if len(pos) > 1:
@@ -345,6 +375,12 @@ def main(argv=None) -> int:
         payload["results"] = report["results"][:max_results]
         out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"[文件] {out}")
+    if report["engine_used"]:
+        receipt = receipt_util.add(query, report["results"][:max_results],
+                                   engine=report["engine_used"], via=str(ns["via"]))
+        print(f"[回执] 已记入 {min(len(report['results']), max_results)} 条 → {receipt}")
+    else:
+        print("[回执] 没有可信结果，未记回执——没搜到不能当检索凭证", file=sys.stderr)
     return 0 if report["engine_used"] else 1
 
 

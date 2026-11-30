@@ -66,7 +66,8 @@ def _decode(raw):
 
 def run(args):
     env = {**os.environ, "FLOMO_ROUND_LEDGER": str(LEDGER),
-           "FLOMO_SKILL_ROOT": str(SKILL_ROOT)}
+           "FLOMO_SKILL_ROOT": str(SKILL_ROOT),
+           "FLOMO_RECEIPT_PATH": str(RECEIPTS)}
     p = subprocess.run([sys.executable, str(SCRIPT), "--skip-fetch", *args],
                        cwd=ROOT, capture_output=True, timeout=60, env=env)
     return p.returncode, _decode(p.stdout), _decode(p.stderr)
@@ -93,6 +94,14 @@ REASON = "对象清单已逐个审视，均为纯事件或查无此概念，不�
 
 tmp = Path(tempfile.mkdtemp(prefix="exit_confirm_"))
 LEDGER = tmp / "rounds.json"
+# 检索回执：用例里的 search_url 都在 example.com，先记一条回执，否则关账闸门会
+# 以「地址不在回执里」拦下——那是新加的判据，与本文要测的四项齐备无关。
+RECEIPTS = tmp / "receipts.json"
+RECEIPTS.write_text(json.dumps({"receipts": [{
+    "ts": int(__import__("time").time()), "query": "某对象 定义", "engine": "test",
+    "source": "test", "results": [{"title": "某对象百科",
+                                   "url": "https://example.com/a", "snippet": "某对象是..."}]}]},
+    ensure_ascii=False), encoding="utf-8")
 URL = "https://example.com/article"
 try:
     # ① 四个必填参数一个都不能省
