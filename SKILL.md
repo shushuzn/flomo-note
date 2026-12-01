@@ -34,7 +34,7 @@ description: Use when the user sends a link, asks to save an article, clip a web
 
 **H2 · 字数只认实测。** 取全文长度或 `word_count`，禁按截断内容估算，无实测写「未实测」。
 
-**H3 · flomo 调用一律走脚本、逐次调用。** `python scripts/flomo_client.py <tool> --file <json>`；每个关键词单独调用并读该次原始返回，禁塞进临时脚本或循环合并。查重走 `dedup.py`、标签走 `tagcheck.py`，每次返回独立成块；列表回包加 `--brief`，不写内联解析。
+**H3 · flomo 调用一律走脚本、逐次调用。** `python scripts/flomo_client.py <tool> --file <json>`；每个关键词单独调用并读该次原始返回，禁循环合并。查重走 `dedup.py`、标签走 `tagcheck.py`；列表回包加 `--brief`，不写内联解析。
 
 **H4 · 返回值是包裹结构。** 数据在 `structuredContent`（或解析 `content[].text`）；直接取 `result["memos"]` 永远取不到，会造成「查重通过、其实没查到」。查重结论以程序解析为准，不靠肉眼扫打印。
 
@@ -299,6 +299,7 @@ description: Use when the user sends a link, asks to save an article, clip a web
 ### 工具与调用
 - 读：`memo_search` / `memo_batch_get` / `memo_recommended` / `tag_tree` / `tag_search`；写只有 `memo_create` / `memo_update` / `tag_rename`。参数名以 `--help` 为准。
 - **无 `memo_delete`**（物理删除只能用户在 App 内做）；**无 `memo_merge`**（合并 = 并入主卡 + 源卡退场，H9/H23）。
+- **概念名只一个取法**：`memo_util.memo_signature`（首个非空行是标签段，其后首个非空行是概念名）；云端可能插空行，按物理行号取会取成空串，展示与签名都走它。
 - **两个读接口的「少给」是常态**：`memo_search` / `memo_recommended` 截断中段，`memo_batch_get` 一次 10 张长卡会静默少回；缺的 id 逐张补取，补不到才是卡已删。
 - 禁传 `linked_memos`（H12）；端点、鉴权、代理见 `ENVIRONMENT.md`。
 

@@ -251,12 +251,32 @@ def test_bad_option_syntax():
         check(f"{label}：未发起任何云端调用", client.calls == [], client.calls)
 
 
+def test_concept_line_with_blank_after_tags():
+    """标签行与概念名之间被云端插入空行时，===== 头部仍要显示概念名。
+
+    此前全文段直接取 `content.split("\\n")[1]`，那一行是空串，标题位显示为空；
+    检索命中段先滤空行，同一张卡两处不一致。
+    """
+    spaced = {
+        "id": "S1",
+        "word_count": 331,
+        "tags": ["环境/奖项"],
+        "content": "#环境/奖项\n\n概念甲\n\n正文内容",
+    }
+    client = FakeClient(batch={"S1": spaced})
+    code, out, _err = run(["--ids", "S1"], client)
+    header = next((ln for ln in out.splitlines() if ln.startswith("===== ")), "")
+    check("空行形态：===== 头部带概念名", header.endswith("| 概念甲"), header)
+    check("空行形态：退出码 0", code == 0, code)
+
+
 if __name__ == "__main__":
     for fn in (test_per_keyword_calls, test_id_dedup_and_batching,
                test_default_full_cap_is_explicit, test_explicit_ids,
                test_id_and_keywords_together, test_dedup_across_keywords,
                test_no_full, test_failure_not_empty, test_recommended_mode,
-               test_bad_numeric_args, test_bad_option_syntax):
+               test_bad_numeric_args, test_bad_option_syntax,
+               test_concept_line_with_blank_after_tags):
         fn()
     ok = all(RESULTS)
     print(f"\n{'全部通过' if ok else '存在失败'}（{len(RESULTS)} 项）")

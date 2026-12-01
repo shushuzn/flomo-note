@@ -41,6 +41,7 @@ from flomo_client import (  # noqa: E402
     _result_memos,
     load_token,
 )
+from memo_util import memo_signature  # noqa: E402
 
 BATCH_LIMIT = 10  # 服务端 memo_batch_get 单次上限，超过即整批报错
 
@@ -87,10 +88,19 @@ def split_keywords(raw: str) -> list[str]:
     return out
 
 
+def concept_of(content: object) -> str:
+    """概念名的**唯一取法**：走 `memo_util.memo_signature`。
+
+    不能直接取 `content.split("\n")[1]`：云端回读的正文可能在标签行与概念名之间
+    被存储层插入空行，第二物理行是空串，标题位就会显示为空——此前检索命中段
+    （先滤空行）有标题、全文段（取物理行号）没标题，同一张卡两个样子。
+    """
+    sig = memo_signature(content)
+    return (sig or {}).get("concept", "") or "(无概念名行)"
+
+
 def brief_line(memo: dict) -> str:
-    content = memo.get("content") or ""
-    lines = [ln.strip() for ln in content.splitlines() if ln.strip()]
-    concept = lines[1] if len(lines) > 1 else (lines[0] if lines else "")
+    concept = concept_of(memo.get("content"))
     tags = memo.get("tags") or []
     return (
         f"{memo.get('id')} | {memo.get('word_count')} 字 | "
@@ -141,9 +151,8 @@ def fetch_full(client: FlomoClient, ids: list[str], max_full: int) -> None:
         for m in memos:
             tags = m.get("tags") or []
             content = m.get("content") or ""
-            # 第二行是概念名，打印在 ===== 行里，即使只 grep ===== 也能看到概念名
-            lines = content.split("\n")
-            concept = lines[1] if len(lines) > 1 else "(无概念名行)"
+            # 概念名打印在 ===== 行里，即使只 grep ===== 也能看到；取法见 concept_of
+            concept = concept_of(content)
             print(
                 f"\n===== {m.get('id')} | {m.get('word_count')} 字 | "
                 f"{','.join(tags) if isinstance(tags, list) else tags} | {concept}"
