@@ -169,11 +169,18 @@ def main(argv=None) -> int:
     row_ln: dict[str, int] = {}
     seen_section: set[str] = set()
     current = None
-    for ln_no, line in enumerate(text.split("\n")):
+    raw_lines = text.split("\n")
+    for ln_no, line in enumerate(raw_lines):
         s = line.strip()
         m = SECTION.match(s)
         if m:
             current = m.group(1)
+            # 组标题必须自成一块：前一行不是空行时，它会被读成上一条明细的下级，
+            # 也看不出「新建 / 更新」是两个并列分组（实际发出的报告里出现过）。
+            if ln_no > 0 and raw_lines[ln_no - 1].strip():
+                errors.append(
+                    f"「{current}：」这一组标题前缺空行——不空一行会被读成上一条"
+                    f"的下级，两个分组也看不出是并列的")
             if current in seen_section:
                 # 只报重复，不清空已收集的条目：清空会把前面的条目一起丢掉，
                 # 随后又误报一条「段缺这些卡」，同一处写错变成两条互相矛盾的提示。
