@@ -1099,6 +1099,13 @@ def run_concept_relation_cases():
     check("近同名·中间包含不判 near",
           rel(ident("BERT"), "RoBERTa") == "")
 
+    twin = GATE._is_same_concept_twin_name
+    check("并存·逐字同名判 twin", twin("微短剧", "微短剧") is True)
+    check("并存·外形差异判 twin", twin("微短剧", " 微短剧 ") is True)
+    check("并存·抹切片后才同名的两卡不判 twin（微短剧／微短剧出海）",
+          twin("微短剧", "微短剧出海") is False)
+    check("并存·分词不同不判 twin", twin("RestClient", "RestClient 迁移") is False)
+
 
 if __name__ == "__main__":
     run_signature_cases()

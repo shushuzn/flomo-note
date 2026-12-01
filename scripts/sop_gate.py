@@ -512,7 +512,6 @@ def _find_same_concept_twin(client, concept, anchor_id):
         memos, _trunc = _sweep_memos(client, {"keywords": concept}, max_pages=2)
     except FlomoError:
         return None
-    cur = _concept_identity(concept)
     for m in memos:
         if m.get("id") == anchor_id:
             continue
@@ -521,9 +520,22 @@ def _find_same_concept_twin(client, concept, anchor_id):
             continue
         if (sig["tagline"] or "").strip() == RETIRE_TAG_TEXT:
             continue
-        if _concept_relation(cur, sig["concept"]) == "same":
+        if _is_same_concept_twin_name(concept, sig["concept"]):
             return f"{m.get('id')}「{sig['concept']}」"
     return None
+
+
+def _is_same_concept_twin_name(concept, other):
+    """并存判定只认「逐字同名」：外形归一后完全相同。
+
+    不能复用 `_concept_relation` 的 same 档——那档的第二个口径会先抹掉切片限定，
+    把「微短剧」与「微短剧出海」（`出海` 落在谓语动作清单里）归成同一指称，
+    于是两张正当分立的卡被按同名并存拦下、写入全批卡死。并存处理的对象是
+    标题一模一样的两张卡，抹切片后的碰撞不属于此列。
+    """
+    a = normalize_concept(concept)
+    b = normalize_concept(other)
+    return bool(a) and a == b
 
 
 def _sweep_memos(client, params, max_pages=SWEEP_MAX_PAGES):
