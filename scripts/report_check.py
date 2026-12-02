@@ -163,6 +163,9 @@ def main(argv=None) -> int:
     # 「出现但空」：`dict[str, list[str] | None]` 的索引访问每次都是新求值，mypy
     # 无法靠前一个 if 收窄，append 会按 None 报错（CI 的 mypy 阶段就是这么红的）。
     sections: dict[str, list[str]] = {"新建": [], "更新": []}
+    # 块间距：Markdown 会把「单换行后的下一行」并进同一段，标题与明细粘成一行
+    # 「新建：- 概念…」。故记录每个块的起始行号，按块判空行（见 0b）。
+    block_ln: list[tuple[str, int]] = []
     # 明细行的段位与行号按 id 另存：塞进 detail_rows 会让每条字段的类型退化成
     # 「str | int | None」，下文按 str 用它们的每一处都会被 mypy 判错。
     row_sec: dict[str, str | None] = {}
@@ -186,9 +189,11 @@ def main(argv=None) -> int:
                 # 随后又误报一条「段缺这些卡」，同一处写错变成两条互相矛盾的提示。
                 errors.append(f"「{current}」段出现了两次——两段各自只该有一处标题")
             seen_section.add(current)
+            block_ln.append(("段标题", ln_no))
             continue
         bm = BULLET.match(s)
         if bm:
+            block_ln.append(("明细", ln_no))
             if current is None:
                 errors.append(f"这一条没落在「新建」或「更新」段里：{s[:24]}")
                 continue
@@ -226,6 +231,20 @@ def main(argv=None) -> int:
 
     prose = "".join(prose_lines)
     plen = _cjk_len(prose)
+
+    # ---- 0b. 块与块之间必须空一行（渲染层面的事故） ----
+    # 实发事故：末条回复里「新建：」位于一行、`- 概念…` 紧随下一行，源码是两行，
+    # 渲染后变成「新建：- 概念…」一行，分组标题与卡片糊在一起，读者读到的就是
+    # 「格式乱了」。Markdown 只认空行分段，故段标题与它下面第一条明细之间必须有空行。
+    for kind, ln_no in block_ln:
+        if kind != "明细" or ln_no == 0:
+            continue
+        prev = raw_lines[ln_no - 1]
+        if SECTION.match(prev.strip()):
+            errors.append(
+                "段标题的下一行直接接了明细——中间空一行，否则渲染成"
+                "「新建：- 概念……」粘成一行")
+
     # 每张卡的明细行落在哪一段（没有段标题时为 None，另行由「缺段」判据拦下）
     detail_section = row_sec
 

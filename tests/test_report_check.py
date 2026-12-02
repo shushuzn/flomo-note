@@ -125,7 +125,7 @@ def _run_all() -> int:
     # 2. 全新建 + 独立「新建」段 → 放行
     good = (
         "建了 2 张卡。\n\n"
-        "新建：\n"
+        "新建：\n\n"
         "- 蓝图（Blueprints）：引擎里搭逻辑的节点图，这轮记它与 Verse 的分工。"
         "MjY0MTIzNTAw，#产业/游戏，实测 444 字\n"
         "- Verse：新语言，这轮记它的类型系统与场景图接法。"
@@ -137,7 +137,7 @@ def _run_all() -> int:
     # 2a. 一句话列成一坨、数据行统一收在末尾 → 必须拦（第四节要的是逐卡成组）
     stacked = (
         "建了 2 张卡。\n\n"
-        "新建：\n"
+        "新建：\n\n"
         "- 蓝图（Blueprints）：引擎里搭逻辑的节点图。\n"
         "- Verse：新语言，记它的类型系统。\n\n"
         "蓝图（Blueprints）：MjY0MTIzNTAw，#产业/游戏，实测 444 字\n"
@@ -149,7 +149,7 @@ def _run_all() -> int:
     # 2c. 数据行跟在另一张卡的话后面 → 必须拦（成组连错对象）
     swapped = (
         "建了 2 张卡。\n\n"
-        "新建：\n"
+        "新建：\n\n"
         "- 蓝图（Blueprints）：引擎里搭逻辑的节点图。MzY0MTIzNTAw，#产业/游戏，实测 444 字\n"
         "- Verse：新语言，记它的类型系统。\n"
         "Verse：MjY0MTIzNTMw，#科技/编程语言 #产业/游戏，实测 479 字"
@@ -168,8 +168,14 @@ def _run_all() -> int:
     rc = _run(ask)
     check("报告里请示用户被拦", rc == 1, f"退出码 {rc}")
 
+    # 2f. 段标题与明细之间只隔一个换行 → 必须拦（渲染会把两行并成
+    # 「新建：- 概念……」一行，实发事故的形态）
+    glued = good.replace("新建：\n\n", "新建：\n")
+    rc = _run(glued)
+    check("段标题下不空一行被拦", rc == 1, f"退出码 {rc}")
+
     # 2b. 全新建却没写「新建」段（都并进开头句）→ 必须拦
-    flat = good.replace("新建：\n", "")
+    flat = good.replace("新建：\n\n", "")
     rc = _run(flat)
     check("全新建但缺「新建」段被拦", rc == 1, f"退出码 {rc}")
 
@@ -177,7 +183,7 @@ def _run_all() -> int:
     _prepare(["MjY0MTIzNTUw"])
     colon_name = (
         "建了 1 张卡。\n\n"
-        "新建：\n"
+        "新建：\n\n"
         "- Dots：常驻智能体：这轮记它的常驻形态。"
         "MjY0MTIzNTUw，#AI/智能体，实测 600 字"
     )
@@ -206,7 +212,7 @@ def _run_all() -> int:
 
     # 7. 说明段超限（2 张卡上限 150 字）→ 必须拦
     long_prose = "字" * 151
-    rc = _run(long_prose + "\n\n新建：\n"
+    rc = _run(long_prose + "\n\n新建：\n\n"
               + good.split("\n\n")[-1])
     check("说明段超字数上限被拦", rc == 1, f"退出码 {rc}")
 
@@ -234,7 +240,7 @@ def _run_all() -> int:
     _prepare(["MjY0MTIzNTAw", "MjY0MTIzNTYw"])
     same_name = (
         "建了 2 张卡。\n\n"
-        "新建：\n"
+        "新建：\n\n"
         "- 蓝图（Blueprints）：甲卡的读法。MjY0MTIzNTAw，#产业/游戏，实测 444 字\n"
         "- 蓝图（Blueprints）：乙卡的读法。MjY0MTIzNTYw，#产业/游戏，实测 320 字"
     )
@@ -246,11 +252,11 @@ def _run_all() -> int:
     _prepare(mixed_ids, updated=["MjY0MTIzNTQw"])
     mixed = (
         "新建 2 张，更新 1 张。\n\n"
-        "新建：\n"
+        "新建：\n\n"
         "- 蓝图（Blueprints）：引擎里搭逻辑的节点图。MjY0MTIzNTAw，#产业/游戏，实测 444 字\n"
         "- Verse：新语言，记它的类型系统。"
         "MjY0MTIzNTMw，#科技/编程语言 #产业/游戏，实测 479 字\n\n"
-        "更新：\n"
+        "更新：\n\n"
         "- 场景图：补了新的渲染管线，删掉旧的两行。MjY0MTIzNTQw，#产业/游戏，实测 512 字"
     )
     rc = _run(mixed)
@@ -262,7 +268,7 @@ def _run_all() -> int:
     check("组标题前缺空行被拦", rc == 1, f"退出码 {rc}")
 
     # 9b. 混合轮都并进开头句、不分段 → 必须拦
-    rc = _run(mixed.replace("新建：\n", "").replace("更新：\n", ""))
+    rc = _run(mixed.replace("新建：\n\n", "").replace("更新：\n\n", ""))
     check("混合轮不分段被拦", rc == 1, f"退出码 {rc}")
 
     # 9c. 更新卡写进「新建」段 → 必须拦（等于把改动说成新建）
@@ -289,7 +295,7 @@ def _run_all() -> int:
     empty_new = (
         "更新 1 张卡。\n\n"
         "新建：\n\n"
-        "更新：\n"
+        "更新：\n\n"
         "- 场景图：补了新的渲染管线，删掉旧的两行。"
         "MjY0MTIzNTQw，#产业/游戏，实测 512 字"
     )
