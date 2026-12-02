@@ -1086,6 +1086,13 @@ def write_one(run, draft: str, verify: str, *, update_id: str = "",
             return res
 
     body = Path(draft).read_text(encoding="utf-8")
+    # 标签段后多一个空行：云端按「第二行」取概念名，读到空串，报告闸门随即报「概念名不符」。
+    # 新建路过去靠服务端规整，覆盖路是整篇替换、原样落盘，所以在这里统一收口。
+    _lines = body.split("\n")
+    if _lines and _lines[0].strip().startswith("#") and len(_lines) > 2 \
+            and not _lines[1].strip() and _lines[2].strip():
+        del _lines[1]
+        body = "\n".join(_lines)
     before = ""
     if update_id:
         # 覆盖路：先确认目标卡（写前唯一一次读，兼作改前快照），再覆盖；两条都过了才写

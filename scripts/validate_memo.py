@@ -299,6 +299,22 @@ def _check_tag_line(lines):
                 err(f"疑似裸子标签（无主标签前缀）：{t} —— 应写成 #主/子，否则会建出独立顶层标签")
 
 
+def _check_tag_gap(lines):
+    """1b) 标签段后多空行（ERR）：概念名被空行隔开，云端取第二行读到空串。
+
+    事故形态：本地草稿写「#标签\n\n概念名\n\n正文」，新建路由服务端规整成
+    「#标签<br>\n概念名」，覆盖路整篇替换照样落盘，于是同一张卡在新建与更新后
+    概念名一个有、一个空，报告闸门报「概念名不符：云端「」」。
+    """
+    first = next((i for i, ln in enumerate(lines) if ln.strip()), None)
+    if first is None or not lines[first].strip().startswith("#"):
+        return
+    if first + 2 < len(lines) and not lines[first + 1].strip() \
+            and lines[first + 2].strip() and not lines[first + 2].strip().startswith("#"):
+        err("首行标签段后多了一个空行，概念名被隔开了——云端按第二行取概念名会读成空串；"
+            "删掉这个空行，让概念名紧接标签行")
+
+
 def _check_concept_layout(lines):
     """2) 概念名结构（ERR/WARN）：第二行应为概念名，标题后必须空一行接正文，概念名行不得是标签。"""
     # 2) 标签段后第二行应为概念名称标题（非空），第三行空行接正文
@@ -1408,6 +1424,7 @@ def check(content):
     _check_truncation(content)            # 0) 截断占位符
     _check_tool_echo(content)             # 0b) 工具回包混入
     _check_tag_line(lines)                # 1) 首行标签段
+    _check_tag_gap(lines)                  # 1b) 标签段后多空行
     _check_concept_layout(lines)          # 2) 概念名结构
     _check_heading_block(lines)           # 2b) 缺「要点：」引导行
     _check_bullet_break(lines)            # 2c) 要点未换行（粘成一行的长句）
