@@ -347,6 +347,29 @@ def _check_heading_block(lines):
         "把结论之后的内容整理成「- 对象标签：内容」的列表，并在列表前单独一行写「要点：」")
 
 
+_GLUE_BULLET = re.compile(r"[^\n]- [^-—–\s][^\n]{0,14}：")
+
+
+def _check_bullet_break(lines):
+    """2c) 要点未换行（ERR）：追加要点时少了换行，两条要点粘在同一行。
+
+    事故形态：云端读回是「…适合做区域大气演化与气候影响研究- 塔体结构：不靠厚重
+    墙体…」——读者看到的是一条没有标签的长句，要点结构整段塌掉，而格式组此前只认
+    行首的「- 」，粘在行中的那一条既不报错也不计数。判据只看非行首出现的「- 词：」，
+    命中即 ERR，改法是把换行补回去、并按主题把要点移到该在的位置。
+    """
+    for i, ln in enumerate(lines, 1):
+        s = ln.strip()
+        if not s:
+            continue
+        hits = [m.start() for m in _GLUE_BULLET.finditer(s)]
+        if s.startswith("- "):
+            hits = [h for h in hits if h > 0]   # 行首那一条是正常要点，不算粘连
+        if hits:
+            err(f"第 {i} 行的要点标记「- 」没有换行，两条要点粘成了一行——"
+                "补齐换行后再按主题把新增要点插到该在的位置，不要一律追加到末尾")
+
+
 def _check_body_length(content, lines):
     """3) 正文（ERR）：正文为空，或含标签段超过字数上限。"""
     # 3) 正文
@@ -1387,6 +1410,7 @@ def check(content):
     _check_tag_line(lines)                # 1) 首行标签段
     _check_concept_layout(lines)          # 2) 概念名结构
     _check_heading_block(lines)           # 2b) 缺「要点：」引导行
+    _check_bullet_break(lines)            # 2c) 要点未换行（粘成一行的长句）
     _check_body_length(content, lines)    # 3) 正文与字数上限
     _check_markup(lines)                  # 4) Markdown / HTML 残留
     _check_inline_hash(lines)             # 4.5) 正文脏标签
