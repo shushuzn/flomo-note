@@ -96,6 +96,17 @@ LEAK_WORDS = ("对象清单", "术语核验", "查重命中", "查重结果", "�
 SENTENCE_LIMIT = 40
 
 
+# 结尾那句 PS 的形态与上限。「PS：」是给素材本身一句评价的位置（判断、影响、
+# 值得留意之处），不重复卡片内容、不交代来源；写长了一样会把报告拖成小作文。
+PS_PREFIXES = ("PS：", "PS:")
+PS_LIMIT = 60
+
+
+def _is_ps(line: str) -> bool:
+    """承认「PS：」「PS:」两种冒号，其余一律当补充说明。"""
+    return line.startswith(PS_PREFIXES)
+
+
 def _prose_limit(n: int) -> int:
     """SKILL 的报告口径：1 张 ≤120 字，每多一张 +30 字。
 
@@ -363,23 +374,32 @@ def main(argv=None) -> int:
 
     # ---- 3c. 明细行之后不再有补充说明 ----
     # 报告尾部的「另外说明」是最容易无限膨胀的一块：它不受逐卡那句话的长度约束，
-    # 又被算进说明段总长，久而久之整篇变成流水账。只允许一行「异常：」。
+    # 又被算进说明段总长，久而久之整篇变成流水账。只允许「异常：」与「PS：」
+    # 各一行，两者都是定长的收尾句，不是可自由续写的说明段。
     if detail_rows:
         tail = [ln.strip() for ln in text.split("\n")[max(row_ln.values()) + 1:]
                 if ln.strip()]
         prose_tail = [ln for ln in tail if not SECTION.match(ln)]
-        extra = [ln for ln in prose_tail if not ln.startswith("异常")]
+        extra = [ln for ln in prose_tail
+                 if not (ln.startswith("异常") or _is_ps(ln))]
         abnormal = [ln for ln in prose_tail if ln.startswith("异常")]
+        ps = [ln for ln in prose_tail if _is_ps(ln)]
         if extra:
             errors.append(
                 f"明细行之后还有补充说明「{extra[0][:20]}」——数据行之后只允许"
-                f"一行「异常：…」，其余内容都归卡片")
+                f"一行「异常：…」与一行「PS：…」，其余内容都归卡片")
         if len(abnormal) > 1:
             errors.append("「异常」写了两行以上——异常只写闸门开关与逐条认领，一行说完")
         for ln in abnormal:
             if _cjk_len(ln) > SENTENCE_LIMIT:
                 errors.append(
                     f"「异常」这一行 {_cjk_len(ln)} 字，超过上限 {SENTENCE_LIMIT} 字")
+        if len(ps) > 1:
+            errors.append("「PS」写了两行以上——评价只写一句，不铺开")
+        for ln in ps:
+            if _cjk_len(ln) > PS_LIMIT:
+                errors.append(
+                    f"「PS」这一行 {_cjk_len(ln)} 字，超过上限 {PS_LIMIT} 字")
 
     # ---- 3d. 说明段不得把更新并进建卡总数 ----
     # 「建了 N 张卡，更新 1 张」这类句式，读起来是「N 张里有 1 张是更新」，

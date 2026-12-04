@@ -231,6 +231,19 @@ def _run_all() -> int:
     rc = _run(good + "\n\n异常：VT 一直没回，按原文放行。")
     check("一行异常收尾放行", rc == 0, f"退出码 {rc}")
 
+    # 7e. 一行「PS：…」是合法收尾（且可与异常并存、排在异常之后）→ 放行
+    _prepare(list(CARDS)[:2])
+    rc = _run(good + "\n\nPS：这条素材立住了两个对象，值得留意的是它的边界。")
+    check("一行 PS 收尾放行", rc == 0, f"退出码 {rc}")
+    rc = _run(good + "\n\n异常：VT 一直没回，按原文放行。\n\nPS：值得留意的是它的边界。")
+    check("PS 排在异常之后放行", rc == 0, f"退出码 {rc}")
+
+    # 7f. PS 写两行、或超过 60 字 → 必须拦（它是定长收尾句，不是第二段说明）
+    rc = _run(good + "\n\nPS：第一句。\nPS：第二句。")
+    check("PS 写两行被拦", rc == 1, f"退出码 {rc}")
+    rc = _run(good + "\n\nPS：" + "这" * 60)
+    check("PS 超过 60 字被拦", rc == 1, f"退出码 {rc}")
+
     # 8. 退出轮（无卡）：明细为空、只写说明段 → 放行
     _prepare([], outcome="exit")
     rc = _run("这篇没有建卡：对象都只有一两句提及，已按退出留痕关账。")
