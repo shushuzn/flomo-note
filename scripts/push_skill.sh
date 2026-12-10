@@ -102,6 +102,16 @@ if ! bash "$CI_SCRIPT"; then
 fi
 echo "[push] 本地 CI 全过，继续提交/推送"
 
+# ---- 0.5 整改台账门禁：改了没验、验了没闭环的事故，不许再往远端推 ----
+# 事故的收尾不能是一句「已整改」：台账停在 fix 说明只改了代码、没有任何退出码
+# 作证据，这种状态下继续推送，等于把「看起来完成」的版本推成事实。
+if [ -f scripts/incident.py ]; then
+  if ! python3 scripts/incident.py gate; then
+    echo "[push] 整改台账未闭环——先 incident.py verify / close 再推。" >&2
+    exit 6
+  fi
+fi
+
 
 # 推什么、核什么，只在这一处决定。分支与标签共用后面的两条通道逻辑，
 # 若各自写一遍 ref，改了一处漏了另一处就会变成「推的是分支、核的是标签」。

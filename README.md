@@ -114,6 +114,7 @@ flomo-note/
 | `sop_gate.py` | 流程闸门：代跑标签核对 / 查重两路 / 复盘三路，校验验证留痕，全过后落带正文指纹的凭证 |
 | `receipt_util.py` | 检索回执（`.workbuddy/search_receipts.json`）：`search_web.py` 每跑一次把查询词、引擎与结果地址记一条，平台搜索用 `--import` 记入同一份。写卡与退出时 `search_url` 必须能在有效期内（默认 24 小时）的回执里找到——手填一个猜得到的文档页地址也能抓得到、页面里也有那个词，光靠 HTTP 校验挡不住 |
 | `exit_confirm.py` | 轮次关账闸门，两种出口：退出须交对象清单、搜索记录、查重输出、理由四样，缺一即非 0；建卡传 `--published "id,…"` 直接关账。未关账的素材会拦住下一次抓取 |
+| `incident.py` | 整改台账：open 登记现象与违反条款 → fix 绑定真实 commit＋用例＋验证命令 → verify 真跑取退出码 → close 闭环；`gate` 供推送前拦「改了没验」「验了没闭环」 |
 | `report_check.py` | 报告环节的闸门：按账本 `--published` 的 id 回读云端，对账逐卡明细条数、id／概念名／标签／字数与说明段长度，不过即非 0——防「卡片全对、报告漏发半句」 |
 | `round_ledger.py` | 抓取轮次的开/关账本（`.workbuddy/rounds.json`）：`fetch_article` 开账、`exit_confirm` 关账，`pending()` 给拦截文案。测试可用 `FLOMO_ROUND_LEDGER` 指到临时文件 |
 | `validate_memo.py` | 文本质检（格式、标签、来源、载体、题库语境、字数）+ 闸门凭证校验 |
