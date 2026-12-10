@@ -368,6 +368,42 @@ def _check_term_landed(item, body, blockers):
     return _landed_record(term, bool(matched), names=names, matched=matched)
 
 
+_FULLTEXT_CACHE = Path(__file__).resolve().parent.parent / ".workbuddy" / "fulltext_cache.json"
+_FULLTEXT_TTL = 600  # 秒。十分钟内同一张卡的全文视为未变，够覆盖一轮改稿重跑
+
+
+def _cache_get(mid: str) -> str:
+    """取本地全文缓存；过期或缺失返回空串（调用方据此回落到联网取全文）。"""
+    try:
+        data = json.loads(_FULLTEXT_CACHE.read_text(encoding="utf-8"))
+        ent = data.get(mid) or {}
+        if ent.get("content") and time.time() - float(ent.get("at", 0)) < _FULLTEXT_TTL:
+            return ent["content"]
+    except (OSError, ValueError, TypeError):
+        pass
+    return ""
+
+
+def _cache_put(pairs: dict) -> None:
+    """写入本次新取的全文，顺带清掉过期项，避免文件无限长大。"""
+    if not pairs:
+        return
+    try:
+        data = json.loads(_FULLTEXT_CACHE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    now = time.time()
+    for mid, txt in pairs.items():
+        data[mid] = {"content": txt, "at": now}
+    data = {k: v for k, v in data.items()
+            if isinstance(v, dict) and now - float(v.get("at", 0)) < _FULLTEXT_TTL}
+    try:
+        _FULLTEXT_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        _FULLTEXT_CACHE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass  # 缓存写不进去只影响速度，不影响判定：下一次照常联网回取
+
+
 def _check_tags(tags, tagline, blockers, notes, *, index=None):
     """④ 定标签的机器兜底：卡上每个标签在云端树里到底是什么状态。
 
@@ -806,17 +842,37 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
         trunc_ids = [mid for mid, m in candidates.items() if m.get("content_truncated")]
         if trunc_ids:
             got = 0
-            for _i in range(0, len(trunc_ids), 10):
+            cached = 0
+            # 先看本地全文缓存：同一轮里改一个字段重跑、或同批多张卡共享同一簇候选时，
+            # 这批全文一模一样。此前每次都重新 memo_batch_get，一轮 3 张卡 4 次重跑要
+            # 反复取同一批 100+ 张，纯属重复联网（见事故「8 分钟超时」复盘）。
+            miss_ids = []
+            for _mid in trunc_ids:
+                txt = _cache_get(_mid)
+                if txt:
+                    m = dict(candidates[_mid])
+                    m["content"] = txt
+                    m.pop("content_truncated", None)
+                    candidates[_mid] = m
+                    cached += 1
+                    got += 1
+                else:
+                    miss_ids.append(_mid)
+            fetched = {}
+            for _i in range(0, len(miss_ids), 10):
                 _res = _result_memos(
-                    client.tool("memo_batch_get", {"ids": trunc_ids[_i:_i + 10]}))
+                    client.tool("memo_batch_get", {"ids": miss_ids[_i:_i + 10]}))
                 for _m in _res:
                     _mid = _m.get("id")
                     if _mid in candidates and not _m.get("content_truncated") \
                             and (_m.get("content") or "").strip():
                         candidates[_mid] = _m
+                        fetched[_mid] = _m["content"]
                         got += 1
+            _cache_put(fetched)
             sweep_rec["full_text_fetched"] = got
-            notes.append(f"查重·截断快照 {len(trunc_ids)} 张，已回取全文 {got} 张后再判定")
+            notes.append(f"查重·截断快照 {len(trunc_ids)} 张，已回取全文 {got} 张"
+                         f"（其中本地缓存 {cached} 张）后再判定")
             if got < len(trunc_ids):
                 notes.append(f"查重·{len(trunc_ids) - got} 张候选仍只有截断快照："
                              "其字数与正文不得作为判定依据（H1）")
@@ -1203,6 +1259,18 @@ def main():
     else:
         src_url = args.source_url.strip() or _open_round_url()
         web = _check_web(args.verify, content, blockers, notes, source_url=src_url)
+
+    # 早退：② 这一步的阻塞全部来自本地文件解析与字符串比对（留痕缺 searched/terms、
+    # search_url 指向素材本站等），写文件那一刻就已经定局；而后面的 ④ 标签树与
+    # ⑤ 整簇查重每次要联网取 100+ 张卡全文（实测单卡 10–15 s）。带着已成定局的
+    # 阻塞跑完查重，等于每改一行重跑都在烧十几秒却不可能改变结论——事故复盘
+    # 里一轮 publish 跑了 4 遍、其中 3 遍的失败原因在第 2 段字段上，时间就是这么没的。
+    if blockers:
+        print()
+        for b in blockers:
+            print(f"[阻塞] {b}", file=sys.stderr)
+        print("[早退] 第②步已有阻塞，跳过标签树与整簇查重（不做无效联网）", file=sys.stderr)
+        return 1
 
     token, _src = load_token()
     client = FlomoClient(token)

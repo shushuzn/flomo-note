@@ -1271,6 +1271,40 @@ def parse_manifest(path: Path) -> list[dict]:
             raise CLI.UsageError(f"清单第 {lineno} 行的草稿不存在：{draft}")
         if verify and not Path(verify).exists():
             raise CLI.UsageError(f"清单第 {lineno} 行的验证留痕不存在：{verify}")
+        if verify:
+            # 第 2 段是「验证留痕 verify_*.json」，不是检索回执 imp_*.json。这两份
+            # JSON 长得像（都有 query/url），错了不会在解析时露馅，要等闸门跑到
+            # ② 才报「searched 必须为布尔 true」——而那一步的阻塞若发生在表达
+            # 修复之前，就白等一次联网查重。事故复盘：一轮 4 次 publish，3 次是
+            # 这一列填错/留痕缺字段。故作清单解析时就逐字段验形，不联网、零成本。
+            try:
+                vd = json.loads(Path(verify).read_text(encoding="utf-8-sig"))
+            except json.JSONDecodeError as exc:
+                raise CLI.UsageError(
+                    f"清单第 {lineno} 行的验证留痕不是合法 JSON：{verify}（{exc}）") from exc
+            if not isinstance(vd, dict):
+                raise CLI.UsageError(f"清单第 {lineno} 行的验证留痕必须是 JSON 对象：{verify}")
+            if "searched" not in vd and "terms" not in vd:
+                raise CLI.UsageError(
+                    f"清单第 {lineno} 行第 2 段给的像是检索回执/导入文件（{verify}），"
+                    "不是验证留痕：该段要的是含 `searched: true` 与 `terms` 的 verify_*.json，"
+                    "检索回执由 search_web.py --import 记进 .workbuddy/search_receipts.json，"
+                    "不占这一列")
+            if vd.get("searched") is not True:
+                raise CLI.UsageError(
+                    f"清单第 {lineno} 行验证留痕 searched 必须为布尔 true（实际 "
+                    f"{vd.get('searched')!r}）——第 2 步网络搜索必须真做过")
+            terms = vd.get("terms") or []
+            if not terms:
+                raise CLI.UsageError(f"清单第 {lineno} 行验证留痕 terms 为空：没记术语核实结果")
+            for k, t in enumerate(terms, 1):
+                if not isinstance(t, dict):
+                    raise CLI.UsageError(f"清单第 {lineno} 行验证留痕第 {k} 条不是对象")
+                for key in ("term", "conclusion", "search_url"):
+                    if not str(t.get(key) or "").strip():
+                        raise CLI.UsageError(
+                            f"清单第 {lineno} 行验证留痕第 {k} 条缺 {key}："
+                            "term/conclusion/search_url 三项必填（search_url 须是第三方来源页）")
         if draft in seen_draft:
             raise CLI.UsageError(
                 f"清单第 {lineno} 行与第 {seen_draft[draft]} 行是同一份草稿：{draft}"

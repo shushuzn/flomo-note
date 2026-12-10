@@ -12,8 +12,10 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent / "scripts"
@@ -106,11 +108,32 @@ def run(argv, exec_fn):
     return code, out.getvalue(), err.getvalue()
 
 
+def _receipt(tmp, url="https://example.com/t", query="测试术语"):
+    """把留痕里的来源地址记成「刚做过的检索回执」。
+
+    ①b 检索回执校验要的就是这件事：search_url 必须是本次真检索过的结果页，
+    不是手填的地址。用例里没有真搜索，故直接把回执落到临时文件，
+    并用 FLOMO_RECEIPT_PATH 指过去，不碰真实的 .workbuddy/search_receipts.json。
+    """
+    path = Path(tmp) / "receipts.json"
+    path.write_text(json.dumps({"receipts": [{
+        "ts": int(time.time()), "query": query, "engine": "test", "source": "test",
+        "results": [{"title": "测试来源", "url": url, "snippet": ""}]}]},
+        ensure_ascii=False), encoding="utf-8")
+    os.environ["FLOMO_RECEIPT_PATH"] = str(path)
+    return path
+
+
 def with_draft(tmp, content="#AI/测试\n概念名\n\n正文"):
     draft = Path(tmp) / "memo_body_99.txt"
     draft.write_text(content, encoding="utf-8")
     verify = Path(tmp) / "verify_99.json"
-    verify.write_text('{"searched": true, "terms": []}', encoding="utf-8")
+    # 留痕形状与闸门契约一致：searched 为布尔 true，terms 至少一条且三项必填。
+    # （空 terms 会被 publish 在解析阶段就拒，这里给一条最小合法条目）
+    verify.write_text(json.dumps({"searched": True, "terms": [
+        {"term": "测试术语", "conclusion": "仅用于用例", "search_url": "https://example.com/t"}]},
+        ensure_ascii=False), encoding="utf-8")
+    _receipt(tmp)
     return draft, verify
 
 
@@ -866,7 +889,13 @@ def _drafts(tmp, n=3):
         draft = Path(tmp) / f"draft_b{i}.txt"
         draft.write_text(f"#AI/测试\n概念{i}\n\n正文{i}", encoding="utf-8")
         verify = Path(tmp) / f"verify_b{i}.json"
-        verify.write_text('{"searched": true, "terms": []}', encoding="utf-8")
+        # 留痕形状与闸门契约一致：searched 为布尔 true，terms 至少一条且三项必填。
+        # （空 terms 会被 publish 在解析阶段就拒，这里给一条最小合法条目）
+        verify.write_text(json.dumps({"searched": True, "terms": [
+            {"term": "测试术语", "conclusion": "仅用于用例",
+             "search_url": "https://example.com/t"}]},
+            ensure_ascii=False), encoding="utf-8")
+        _receipt(tmp)
         rows.append((draft, verify))
     return rows
 
