@@ -262,6 +262,18 @@ try:
           f"rc={up_rc}, updated={last.get('updated')!r}, out={up_out[:160]!r}, "
           f"err={up_err[:160]!r}")
 
+    # 重复关账：同一素材没重新开账就再关一次，必须拒。旧实现账上没有未结轮次时
+    # 会「补开一轮再关」，于是连跑三次也能三次成功、屏幕每行都写「已关闭」。
+    _rows_before = len(json.loads(LEDGER.read_text(encoding="utf-8"))["rounds"])
+    dup_rc, dup_out, dup_err = run(["--url", URL, "--objects", "对象甲",
+                                    "--published", "MjY0MDk0NDkw,MjY0MDk0NTEy",
+                                    "--bodies", "none"])
+    _rows_after = len(json.loads(LEDGER.read_text(encoding="utf-8"))["rounds"])
+    check("同一素材重复关账被拒（退出码 2）",
+          dup_rc == 2 and "重复关账" in dup_err, f"rc={dup_rc}, err={dup_err[:160]!r}")
+    check("重复关账不往账本里再补一条", _rows_after == _rows_before,
+          f"{_rows_before} → {_rows_after}")
+
     # 本体清点（H6c）：只拆机制卡、把本体当背景，是最难自查的一种漏建。判据落在
     # 「--bodies 必填 + 每项须在 --published 里有同名卡」，故三条分支都要钉住。
     _lm.open_round(URL, "/tmp/x.txt")

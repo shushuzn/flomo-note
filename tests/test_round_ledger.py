@@ -103,6 +103,13 @@ check("同秒内多次关账后账本仍时间正序",
       [r.get("detail") for r in _rows3] == ["第一轮", "第二轮", "第三轮"],
       [r.get("detail") for r in _rows3])
 
+# 重复关账的判据：已结过账的素材要能被认出来，认不出就会「补开一轮再关」重复记账
+_cb = RL.closed_before("https://example.com/a")
+check("closed_before 认出已结账的素材", _cb is not None and _cb.get("detail") == "第三轮",
+      _cb)
+check("closed_before 对没记过的素材返回 None",
+      RL.closed_before("https://example.com/none") is None)
+
 print("---")
 print("全部通过" if all(RESULTS) else "存在失败用例")
 sys.exit(0 if all(RESULTS) else 1)

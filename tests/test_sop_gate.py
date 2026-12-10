@@ -695,6 +695,25 @@ def run_dedup_concept_sweep_cases():
     check("查重·凭证记录同名候选",
           [r["id"] for r in got["concept_sweep"]["same_concepts"]] == ["OLD1"])
 
+    # A0) 候选只有截断快照 → 判定前必须先取全文（H1 的机械落点）
+    _t = dict(_memo("TRUNC1", "Anthropic", "#AI/公司 #金融/IPO"),
+              content_truncated=True, word_count=12)
+    c = FakeClient(
+        tag_tree=_tt(2, ["AI/公司", "商业/企业"]),
+        search={"tag:AI/公司": {"structuredContent": {"memos": [_t]}},
+                "Anthropic": {"structuredContent": {"memos": [_t]}}},
+        batch_get={"TRUNC1": {"structuredContent": {"memos": [
+            {"id": "TRUNC1", "content": "#AI/公司 #金融/IPO\nAnthropic\n\n全文正文",
+             "word_count": 400, "content_truncated": False}]}}},
+    )
+    b, n = [], []
+    got = GATE._check_dedup(
+        c, GATE.memo_signature("#AI/公司 #金融/IPO\nAnthropic\n\n新稿\n"), b, n)
+    check("查重·截断快照先回取全文再判定",
+          got["concept_sweep"].get("full_text_fetched") == 1, got["concept_sweep"])
+    check("查重·凭证记下回了多少张全文",
+          any("回取全文" in x for x in n), n)
+
     # B) 同名卡在第 2 页（第 1 页 50 张无名冲突）→ 翻页后仍阻塞
     page1 = [_memo(f"P{i}", f"无关概念{i:02d}") for i in range(50)]
     c = _PagedClient(

@@ -133,6 +133,9 @@ def main(argv=None) -> int:
     ap.add_argument("--text", help="直接给报告文本（与 --report 二选一）")
     ap.add_argument("--url", required=True, help="本轮素材链接，用于从账本取已建卡 id")
     ap.add_argument("--emit", help="校验通过后把可原样发出的报告写到该路径，并打印指纹")
+    ap.add_argument("--reply-file",
+                    help="待发回复的文本文件；给了就与 --emit 的定稿逐字比对，"
+                         "不一致即退出码 3（H30 的机械落点）")
     args = ap.parse_args(argv)
 
     if not args.report and not args.text:
@@ -428,6 +431,27 @@ def main(argv=None) -> int:
             print(f"  - {e}", file=sys.stderr)
         print("\n改完再发。逐卡明细必须与账本 id 一一对应，字数从云端回读取。", file=sys.stderr)
         return 1
+
+    # H30 的机械落点：发出文本与定稿必须是同一份字节。
+    # 此前这一步只能靠人「照抄」，而照抄最常走形的地方是换个说法（「概念：一句话」
+    # 写成「概念是……」、省冒号、调换标签顺序）——校验过的文本与真正发出的文本
+    # 就此变成两份东西，两边都「看起来对」。故把待发文本落成文件，与定稿逐字比。
+    if args.reply_file:
+        _reply = Path(args.reply_file).read_text(encoding="utf-8")
+        _std = text.rstrip()
+        if _reply.rstrip() != _std:
+            print("[报告校验] 待发文本与定稿不一致（H30）：", file=sys.stderr)
+            _rl = _reply.rstrip().splitlines()
+            _sl = _std.splitlines()
+            for _i in range(max(len(_rl), len(_sl))):
+                _a = _rl[_i] if _i < len(_rl) else "(无此行)"
+                _b = _sl[_i] if _i < len(_sl) else "(无此行)"
+                if _a != _b:
+                    print(f"  第 {_i + 1} 行\n    发出：{_a}\n    定稿：{_b}",
+                          file=sys.stderr)
+            print("  直接复用 --emit 落下的那份文件，不要另写一版。", file=sys.stderr)
+            return 3
+        print("[报告校验] 待发文本与定稿逐字一致（H30 通过）")
 
     if args.emit:
         # 报告是唯一由人手写再发出去的一段：校验过的文本与真正发出的文本是两份东西，

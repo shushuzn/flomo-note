@@ -127,6 +127,21 @@ def close_round(url: str, outcome: str, detail: str = "", updated: str = "") -> 
     return closed
 
 
+def closed_before(url: str) -> dict | None:
+    """该素材是否已经有结过账的轮次；有则返回最近那一条，否则 None。
+
+    关账本应是「一素材一轮、只结一次」。旧实现账上没有未结轮次时会**补开一轮再关**
+    （为了兼容直接粘贴的素材），于是同一素材被连跑三次关账也能三次成功，账本里留下
+    三条同名记录、报告对账的分母凭空变大，而输出每一条都写着「已关闭」。
+    """
+    data = _load(ledger_path())
+    hit = None
+    for r in data["rounds"]:
+        if r.get("url") == url and r.get("closed_at"):
+            hit = r
+    return hit
+
+
 def pending_block_message() -> str:
     """开账未关时的拦截文案：直接点名是哪条、哪份材料。"""
     rows = pending()

@@ -330,6 +330,21 @@ def _run_all() -> int:
     rc = _run(good.replace("- 蓝图（Blueprints）：", "- 蓝图（Blueprints）是"))
     check("省掉概念名后的冒号被拦", rc == 1, f"退出码 {rc}")
 
+    # 10d. 待发文本与定稿不一致 → 退出码 3，并逐行点出差异（H30 的机械落点）
+    reply = Path(tempfile.mkdtemp(prefix="rc_reply_")) / "reply.txt"
+    _prepare(list(CARDS)[:2])
+    rc = _run_emit(good, emit)
+    _rewritten = good.replace("：", "是", 1)
+    reply.write_text(_rewritten, encoding="utf-8")
+    import report_check as _rcmod
+    rc3 = _rcmod.main(["--text", good, "--url", URL, "--reply-file", str(reply)])
+    check("待发文本被改写 → 退出码 3", rc3 == 3, f"退出码 {rc3}")
+
+    # 10e. 逐字相同 → 放行
+    reply.write_text(good, encoding="utf-8")
+    rc0 = _rcmod.main(["--text", good, "--url", URL, "--reply-file", str(reply)])
+    check("待发文本与定稿逐字一致 → 放行", rc0 == 0, f"退出码 {rc0}")
+
     # 10c. 校验不通过时不落定稿：定稿只在全过之后生成
     emit2 = Path(tempfile.mkdtemp(prefix="rc_emit_")) / "send.txt"
     rc = _run_emit(good.replace("实测 444 字", "实测 445 字"), emit2)

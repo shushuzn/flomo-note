@@ -195,10 +195,15 @@ def main():
                   file=sys.stderr)
             return 1
         updated_arg = ",".join(updated)
-        backfilled, missed = [], []
+        backfilled, missed, repeat = [], [], []
         for u in urls:
             if round_ledger.close_round(
                     u, "published", ",".join(published), updated_arg) is not None:
+                continue
+            # 已经结过账、又没有新的未结轮次：这是重复关账。再往下就会「补开一轮再关」，
+            # 账本多一条同名记录，而屏幕上照样打印「已关闭」——重复执行的错被成功文案盖住。
+            if round_ledger.closed_before(u) is not None:
+                repeat.append(u)
                 continue
             # 账上没有这条素材：本轮没走抓取开账（直接粘贴全文），或旧轮次已被裁掉。
             # 补开一轮再关，否则 report_check 取不到 id，报告闸门对这类素材整体失效。
@@ -216,6 +221,11 @@ def main():
         if backfilled:
             print("[提示] 这些素材账上原本没有开账记录（直接粘贴全文或旧轮次已裁），"
                   f"已补录一条并关闭：{'、'.join(backfilled)}")
+        if repeat:
+            print(f"[退出拦截] 这些素材本轮已关账，不再重复关账：{'、'.join(repeat)}"
+                  f"\n  同一素材一轮只结一次；确需重开，先重新抓取开账（fetch_article）。",
+                  file=sys.stderr)
+            return 2
         if missed:
             print(f"[退出拦截] 补录后仍关不上：{'、'.join(missed)}", file=sys.stderr)
             return 1

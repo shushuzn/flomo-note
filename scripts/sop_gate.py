@@ -799,6 +799,27 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
             for m in memos:
                 candidates.setdefault(m["id"], m)
         sweep_rec["scanned"] = len(candidates)
+        # H1 的机械落点：检索与整簇翻页给回来的 `content` 是截断快照（带
+        # `content_truncated`）。拿它算字数、看正文，等于「没读全文却以为核过了」——
+        # 判断并卡、覆盖还是新建，全靠这一段。故凡截断的一律先 memo_batch_get 取全，
+        # 取不到就明确标出来，不把截断内容当正文用。
+        trunc_ids = [mid for mid, m in candidates.items() if m.get("content_truncated")]
+        if trunc_ids:
+            got = 0
+            for _i in range(0, len(trunc_ids), 10):
+                _res = _result_memos(
+                    client.tool("memo_batch_get", {"ids": trunc_ids[_i:_i + 10]}))
+                for _m in _res:
+                    _mid = _m.get("id")
+                    if _mid in candidates and not _m.get("content_truncated") \
+                            and (_m.get("content") or "").strip():
+                        candidates[_mid] = _m
+                        got += 1
+            sweep_rec["full_text_fetched"] = got
+            notes.append(f"查重·截断快照 {len(trunc_ids)} 张，已回取全文 {got} 张后再判定")
+            if got < len(trunc_ids):
+                notes.append(f"查重·{len(trunc_ids) - got} 张候选仍只有截断快照："
+                             "其字数与正文不得作为判定依据（H1）")
 
         cur_id = _concept_identity(concept)
         for mid, m in candidates.items():
