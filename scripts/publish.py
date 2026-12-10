@@ -121,6 +121,9 @@ _OPTS = [
     CLI.Opt("--allow-content-loss", "allow_content_loss", "flag"),
     CLI.Opt("--allow-near-concept", "allow_near_concept", default="",
             hint="概念名疑似重复（包含关系）时写明理由放行，随闸门凭证留痕"),
+    CLI.Opt("--allow-attr-card", "allow_attr_card", default="",
+            hint="概念名是「主体＋属性」形态（如某公司股价）时，写明「只写读数、"
+                 "事件并入主体卡」放行，随闸门凭证留痕"),
     CLI.Opt("--dry-run", "dry_run", "flag"),
     CLI.Opt("--skip-web", "skip_web", "flag"),
     CLI.Opt("--skip-reason", "skip_reason", default="",
@@ -981,7 +984,8 @@ def _concept(draft: str) -> str:
 
 
 def precheck(run, draft: str, verify: str, skip_web: bool, update_id: str = "",
-             prefix: str = "", allow_near: str = "", skip_reason: str = "") -> int:
+             prefix: str = "", allow_near: str = "", skip_reason: str = "",
+             allow_attr: str = "") -> int:
     """① 闸门 → ② 质检。返回 0 通过 / 2 闸门未过 / 3 质检 ERR。**不写云。**"""
     _step(prefix + "① 流程闸门 sop_gate")
     gate_cmd = [PY, str(SCRIPT_DIR / "sop_gate.py"), "--memo", draft]
@@ -1000,6 +1004,8 @@ def precheck(run, draft: str, verify: str, skip_web: bool, update_id: str = "",
         gate_cmd += ["--anchor-id", update_id]
     if allow_near.strip():
         gate_cmd += ["--allow-near-concept", allow_near]
+    if allow_attr.strip():
+        gate_cmd += ["--allow-attr-card", allow_attr]
     code, out, err = run(gate_cmd)
     if out.strip():
         print(_tail(out))
@@ -1344,7 +1350,7 @@ def _print_batch_next(ids: list[str], do_verify: bool) -> None:
 
 def run_batch(run, items: list[dict], *, skip_web: bool, dry_run: bool,
               allow_content_loss: bool, do_verify: bool, allow_near: str = "",
-              skip_reason: str = "") -> int:
+              skip_reason: str = "", allow_attr: str = "") -> int:
     n = len(items)
     print(f"[批次] 共 {n} 张：先全部过预检（闸门 + 质检"
           f"{' + 覆盖对象' if any(it['update_id'] for it in items) else ''}），"
@@ -1377,7 +1383,7 @@ def run_batch(run, items: list[dict], *, skip_web: bool, dry_run: bool,
         code = precheck(run, it["draft"], it["verify"], line_skip_web,
                         update_id=it["update_id"], prefix=prefix,
                         allow_near=it.get("allow_near") or allow_near,
-                        skip_reason=line_skip_reason)
+                        skip_reason=line_skip_reason, allow_attr=allow_attr)
         if code:
             print(f"[失败] 第 {i}/{n} 张预检未过（{it['draft']}）——本批一张都没写"
                   f"{'，前面过的几张也只过了预检' if i > 1 else ''}", file=sys.stderr)
@@ -1443,6 +1449,7 @@ def main(argv: list[str] | None = None, exec_fn=None) -> int:
     allow_rename = ns["allow_rename"]
     allow_content_loss = ns["allow_content_loss"]
     allow_near = ns["allow_near_concept"]
+    allow_attr = ns["allow_attr_card"]
     dry_run = ns["dry_run"]
     skip_web = ns["skip_web"]
     skip_reason = ns["skip_reason"]
@@ -1453,13 +1460,15 @@ def main(argv: list[str] | None = None, exec_fn=None) -> int:
         # 实际只会作用于第一条或被忽略——两种解释都错，故直接拒而不是挑一种。
         for flag, given in (("--draft", draft), ("--verify", verify),
                             ("--update-id", update_id), ("--allow-rename", allow_rename),
-                            ("--allow-near-concept", allow_near)):
+                            ("--allow-near-concept", allow_near),
+                            ("--allow-attr-card", allow_attr)):
             if given:
                 raise CLI.UsageError(
                     f"--batch 与 {flag} 不能同时给：批量的草稿、留痕与覆盖对象一律逐条写在清单里")
         return run_batch(run, parse_manifest(Path(batch)), skip_web=skip_web,
                          dry_run=dry_run, allow_content_loss=allow_content_loss,
-                         do_verify=verify_card, skip_reason=skip_reason)
+                         do_verify=verify_card, skip_reason=skip_reason,
+                         allow_attr=allow_attr)
 
     if allow_rename and not update_id:
         print("[失败] --allow-rename 只对 --update-id 有意义（建卡没有既有概念名可比）",
@@ -1483,7 +1492,8 @@ def main(argv: list[str] | None = None, exec_fn=None) -> int:
         return 1
 
     code = precheck(run, draft, verify, skip_web, update_id=update_id,
-                    allow_near=allow_near, skip_reason=skip_reason)
+                    allow_near=allow_near, skip_reason=skip_reason,
+                    allow_attr=allow_attr)
     if code:
         return code
 

@@ -1098,6 +1098,14 @@ def run_concept_relation_cases():
           rel(ident("CASIVIBOT"), "iBOT") == "")
     check("近同名·中间包含不判 near",
           rel(ident("BERT"), "RoBERTa") == "")
+    # 属性档：主体名常只有两三字（英文门槛 `len(x) >= 4` 挡的是型号，挡不住也放不过
+    # 三字公司名），而其后缀是固定属性词——这类名字是同一主体的读数面，须单列一档。
+    check("属性卡·三字主体＋股价判 attr", rel(ident("某公司股价"), "某公司") == "attr")
+    check("属性卡·两字主体＋市值判 attr", rel(ident("某品牌市值"), "某品牌") == "attr")
+    check("属性卡·英文主体＋股价判 attr",
+          rel(ident("Nvidia股价"), "Nvidia") == "attr")
+    check("属性卡·后缀不是属性词不落属性档（短名门槛不变）",
+          rel(ident("某公司乙"), "某公司") == "")
 
     twin = GATE._is_same_concept_twin_name
     check("并存·逐字同名判 twin", twin("微短剧", "微短剧") is True)

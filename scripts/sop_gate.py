@@ -19,6 +19,7 @@
   python sop_gate.py --memo <正文路径> --skip-web --skip-reason "理由"  # 非术语卡，显式声明无需网络验证
   python sop_gate.py --memo <正文路径> --verify <JSON> --anchor-id <本卡id>  # 更新场景，指定复盘锚点
   python sop_gate.py --memo <正文路径> --verify <JSON> --allow-near-concept "理由"  # 疑似同名但确属不同对象
+  python sop_gate.py --memo <正文路径> --verify <JSON> --allow-attr-card "理由"     # 主体＋属性名，本次只写读数
   python sop_gate.py --memo <正文路径> --verify <JSON> --source-url <素材URL>  # 核对 search_url 不是拿原稿冒充检索
   python sop_gate.py --memo <正文路径> --verify <JSON> --out <凭证路径>      # 自定义凭证落盘位置
   python sop_gate.py --memo <正文路径> --allow-no-gate "<理由>"  # 仅限批量处理历史卡，须写明理由
@@ -496,6 +497,15 @@ SWEEP_MAX_PAGES = 10
 # （「某甲批评 Anthropic：…」），若只看包含关系，任何关于该主体的新卡都会被拦。
 # 只认「对象名 + 短后缀」（「Anthropic」/「Anthropic S-1」）这一种形态。
 NEAR_EXTRA_MAX = 6
+# 「主体 + 属性」形态的概念名（「某公司」/「某公司股价」）。这类名字不是另一个对象，
+# 而是同一主体的一个读数面；它的查重形态与「对象名 + 版本后缀」不同：主体名常常只有
+# 两三字（`len(x) >= 4` 那道门槛挡不住也放不过），而多出来的部分是固定的属性词而不是
+# 型号。故单列一档 attr：命中即阻塞，须 `--allow-attr-card "理由"` 说明「本次只写读数、
+# 事件并入主体卡」才放行，理由随凭证留痕。
+ATTR_SUFFIXES = frozenset({
+    "股价", "市值", "估值", "营收", "财报", "业绩", "评级", "薪酬",
+    "销量", "产能", "订单", "诉讼", "监管", "人事", "专利", "财报日",
+})
 
 
 RETIRE_TAG_TEXT = "#待清理"
@@ -603,15 +613,22 @@ def _concept_relation(cur, other):
     if a2 and a2 == b2:
         return "same"
     for x, y in ((a1, b1), (b1, a1), (a2, b2), (b2, a2)):
-        # 两个条件必须同时成立才算 near：前者判「短名与长名首尾相接」（对象名被加长），
-        # 后者判加长的部分够短（`某甲批评 Anthropic：…` 是句子，不算同一个对象）。
-        if not (x and y and x != y and len(x) >= 4):
+        if not (x and y and x != y):
             continue
         if y.startswith(x):
             extra = y[len(x):]
         elif y.endswith(x):
             extra = y[:len(y) - len(x)]
         else:
+            continue
+        # 属性档：主体名（≥2 字）+ 固定属性词。这类短后缀在 `len(x) >= 4` 那道门前会
+        # 被整条放过去（公司名常只有三字），而它恰恰是「同一主体的两个读数面」——
+        # 判不了是两条正当属性卡还是把一件事切成了两半，故一律阻塞、要求写明理由。
+        if len(x) >= 2 and extra in ATTR_SUFFIXES:
+            return "attr"
+        # 两个条件必须同时成立才算 near：前者判「短名与长名首尾相接」（对象名被加长），
+        # 后者判加长的部分够短（`某甲批评 Anthropic：…` 是句子，不算同一个对象）。
+        if len(x) < 4:
             continue
         if len(extra) > NEAR_EXTRA_MAX:
             continue
@@ -624,7 +641,7 @@ def _concept_relation(cur, other):
 
 
 def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
-                 allow_near="", body=""):
+                 allow_near="", body="", allow_attr=""):
     """⑤ 查重三路并查：概念名整簇扫描（判定路）+ memo_search 关键词 + tag_tree 标签路。
 
     **判定路为什么必须整簇翻页**（事故复盘）：旧实现只在「关键词命中的前 20 条」
@@ -757,6 +774,7 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
 
     sweep_rec = {"tag_clusters": [], "queries": [], "scanned": 0,
                  "truncated": [], "same_concepts": [], "near_concepts": [],
+                 "attr_concepts": [],
                  }
     if enforce:
         candidates = dict(keyword_memos)
@@ -793,9 +811,12 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
             if not rel:
                 continue
             rec = {"id": mid, "concept": csig["concept"],
-                   "tagline": (csig["tagline"] or "")[:80]}
+                   "tagline": (csig["tagline"] or "")[:80],
+                   "words": m.get("word_count") or 0}
             if rel == "same":
                 sweep_rec["same_concepts"].append(rec)
+            elif rel == "attr":
+                sweep_rec["attr_concepts"].append(rec)
             else:
                 sweep_rec["near_concepts"].append(rec)
 
@@ -803,7 +824,8 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
         # 全部打印出来，供逐张对照；不做字面相似度打分（公式、定义行天然重合，
         # 机械打分会把不同概念的卡误判成重复）。
         _ids_needing_read = [r["id"] for r in
-                             sweep_rec["same_concepts"] + sweep_rec["near_concepts"]]
+                             sweep_rec["same_concepts"] + sweep_rec["near_concepts"]
+                             + sweep_rec["attr_concepts"]]
         if _ids_needing_read:
             print("\n═══ 同名/近名候选全文（逐张对照后再决定新建或更新）═══")
             for _i in range(0, len(_ids_needing_read), 10):
@@ -835,13 +857,30 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
                     f"发现包含关系同名卡：{detail}。确属同一对象必须 --update-id 合并；"
                     "确属不同对象（如型号后缀不同）加 --allow-near-concept \"理由\" 重跑。"
                 )
+        if sweep_rec["attr_concepts"]:
+            detail = "；".join(
+                f"{r['id']}「{r['concept']}」（{r['words']} 字）"
+                for r in sweep_rec["attr_concepts"][:5])
+            if allow_attr.strip():
+                notes.append(
+                    "查重·属性卡已按理由放行（--allow-attr-card："
+                    f"{allow_attr.strip()}）：{detail}")
+            else:
+                blockers.append(
+                    f"属性卡撞上主体卡·整簇扫描 {sweep_rec['scanned']} 张候选，"
+                    f"发现「主体＋属性」形态的近邻：{detail}。这类名字是同一主体的一个读数面，"
+                    "机器判不了本次是新读数还是把一件事切成两半：只写读数、事件并入主体卡时加 "
+                    "--allow-attr-card \"理由\" 重跑；本次报道属同一事件则并进主体卡"
+                    "（H9/H23），不另立平行卡。"
+                )
         if sweep_rec["truncated"]:
             notes.append("查重·候选取不尽：" + "、".join(sweep_rec["truncated"])
                          + "——同名结论只覆盖已取到的卡")
         notes.append(
             f"查重·概念名整簇扫描 {sweep_rec['scanned']} 张候选"
             f"（标签簇 {len(sweep_rec['tag_clusters'])} 个、概念名查询 {len(sweep_rec['queries'])} 次）："
-            f"同名 {len(sweep_rec['same_concepts'])} 张、疑似同名 {len(sweep_rec['near_concepts'])} 张"
+            f"同名 {len(sweep_rec['same_concepts'])} 张、疑似同名 {len(sweep_rec['near_concepts'])} 张、"
+            f"属性卡 {len(sweep_rec['attr_concepts'])} 张"
         )
     return {"keyword_hits": hits, "tag_neighbors": sorted(set(near)),
             "concept_sweep": sweep_rec}
@@ -1110,6 +1149,13 @@ def main():
              "确认是不同对象后写明理由放行；理由随凭证留痕。",
     )
     ap.add_argument(
+        "--allow-attr-card",
+        metavar="REASON",
+        default="",
+        help="概念名是「主体＋属性」形态（如「某公司股价」）且云端已有该主体的卡时，"
+             "说明本次只写该主体的读数、事件并入主体卡，凭此放行；理由随凭证留痕。",
+    )
+    ap.add_argument(
         "--allow-no-gate",
         metavar="REASON",
         help="显式授权本卡在 validate_memo.py 侧可降级闸门（仅限批量处理历史卡）；"
@@ -1157,7 +1203,8 @@ def main():
         notes.append(f"标签树·{problem}")
     tag_check = _check_tags(tree, sig["tagline"], blockers, notes, index=index)  # ④
     dedup = _check_dedup(client, sig, blockers, notes, tree=tree, anchor_id=args.anchor_id,
-                         allow_near=args.allow_near_concept, body=content)  # ⑤
+                         allow_near=args.allow_near_concept, body=content,
+                         allow_attr=args.allow_attr_card)  # ⑤
     review = _check_review(client, sig, blockers, notes, args.anchor_id)  # ⑧
 
     notes.append(
