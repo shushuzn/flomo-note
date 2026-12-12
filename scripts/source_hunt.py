@@ -113,6 +113,7 @@ def hunt(term: str, query: str, min_chars: int, max_try: int,
     """
     q = query or term
     cached = _from_receipts(q)
+    report: dict = {}
     if cached:
         # 平台搜索的回执排在引擎结果前面；有回执就不再打一次外部引擎
         report = {"query": q, "engine_used": "receipt", "search_url": None,
