@@ -57,13 +57,32 @@ def main():
     memo.write_text(MEMO, encoding="utf-8")
 
     # 1. 第 2 段填成检索回执（没有 searched/terms）
+    #    判据落在 `parse_manifest` 上，而不是 CLI 的整条路径：CLI 入口先过
+    #    `load=True` 的加载凭证与 `write=True` 的版本确认（见 cli_util.cli_entry），
+    #    干净检出（CI、新机器）没有 `_tmp` 凭证时会先退出 9，**根本走不到解析**。
+    #    此前这条断言写成 `code != 0 and "检索回执" in out`，在开发者本机（有凭证）
+    #    恒绿、在 CI 恒红——护栏看着在，实际只守住了一台机器。
     imp = tmp / "imp_x.json"
     imp.write_text(json.dumps({"query": "q", "results": [{"title": "t", "url": "https://e.com/a"}]},
                               ensure_ascii=False), encoding="utf-8")
     batch = tmp / "batch.txt"
     batch.write_text(f"{memo} | {imp} | - | - | - | -\n", encoding="utf-8")
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import publish as PB
+    try:
+        PB.parse_manifest(batch)
+    except Exception as exc:  # noqa: BLE001  解析错一律抛 UsageError，文案要能指路
+        parse_msg = str(exc)
+    else:
+        parse_msg = ""
+    check("清单第 2 段填导入文件 → 解析阶段即拒绝", "检索回执" in parse_msg, parse_msg[-300:])
+    # CLI 端到端那条只在本机有凭证时才有意义；无凭证时按 SKIP 记，不冒充通过。
     code, out, cost = run([PY, str(ROOT / "scripts" / "publish.py"), "--batch", str(batch)])
-    check("清单第 2 段填导入文件 → 解析阶段即退出", code != 0 and "检索回执" in out, out[-300:])
+    if code in (8, 9) or "加载凭证" in out or "版本" in out:
+        print(f"SKIP  清单第 2 段填导入文件 → CLI 早退（本机入口前置未过，退出码 {code}；"
+              f"解析判据已由上一条直接覆盖）")
+    else:
+        check("清单第 2 段填导入文件 → 解析阶段即退出", code != 0 and "检索回执" in out, out[-300:])
     check("且不进入联网段（用时 < 3s）", cost < 3.0, f"{cost:.2f}s")
 
     # 2. 留痕缺 searched → 闸门早退（不打标签树/查重）
