@@ -330,6 +330,51 @@ def run_cases():
     check("--json 忽略 --show-body 时给出提示",
           "不与 --show-body 同时生效" in err6, err6[:160])
 
+    # 17) 按 id 读不到时的两条分岔。事故形态：`memo_batch_get` 返回空，人把
+    #     「读不到」读成「没写进去」，于是重写一张——既违反退出码 5 的「不改写不
+    #     重发」，也把根因（多半是 id 抄错一位）挂到账号侧。这里把两条分岔钉死：
+    #     ① search 命中**同 id**：卡在、读层有问题，正文降级且该项恒红；
+    #     ② search 也不中：文案必须引导逐字核 id，不得给出「可以重写」的口子。
+    class _MissClient:
+        def __init__(self, hits=()):
+            self.hits = list(hits)
+            self.calls = []
+
+        def tool(self, name, arguments=None):
+            self.calls.append(name)
+            if name == "memo_batch_get":
+                return {"structuredContent": {"memos": [], "omitted_ids": []}}
+            if name == "memo_search":
+                return {"structuredContent": {"memos": self.hits}}
+            raise AssertionError(f"未预期的工具：{name}")
+
+    c_miss = _MissClient([memo(GOOD)])
+    fetched = VC.fetch("TESTID", client=c_miss, hint="持有型会话凭证")
+    check("batch 空但 search 命中同 id 时返回该卡", fetched.get("id") == "TESTID")
+    check("检索取回被标记为降级来源", fetched.get("_read_via") == "search",
+          str(fetched.get("_read_via")))
+    check("只调 batch 后调 search（先按 id、再复核）",
+          c_miss.calls == ["memo_batch_get", "memo_search"], str(c_miss.calls))
+
+    checks, info = VC.run("TESTID", client=_MissClient([memo(GOOD)]), hint="持有型会话凭证")
+    ok, _detail = by_name(checks)["按 id 回读且逐字可比（非检索降级）"]
+    check("检索降级时该项恒红（不拿字数冒充逐字回读）", not ok, _detail)
+    check("检索降级时不做草稿逐字比对", info["draft_compared"] is False, str(info["draft_compared"]))
+    check("检索降级时 info 标出来源", info["read_via"] == "search", str(info["read_via"]))
+
+    hit_other = _MissClient([dict(memo(GOOD), id="OTHERID")])
+    try:
+        VC.fetch("TESTID", client=hit_other, hint="持有型会话凭证")
+    except RuntimeError as exc:
+        msg = str(exc)
+    else:
+        msg = ""
+        check("命中别的 id 时不得当成本卡", False, "误认成同卡会直接生出重复卡")
+    check("命中别的 id 时仍报未返回", "未返回卡片" in msg, msg)
+    check("报错文案引导逐字核对 id（含易混字符）", "3/z" in msg and "6/y" in msg, msg)
+    check("报错文案明示不得据此重写卡片", "不得据此重写" in msg or "别据此重写" in msg, msg)
+
+
 def main() -> int:
     run_cases()
     print("---")

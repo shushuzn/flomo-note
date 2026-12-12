@@ -160,9 +160,26 @@ def main():
                 try:
                     _checks, info = _vrun(mid)
                 except Exception as exc:  # noqa: BLE001  回读失败已在 verify 阶段报过，这里不重复判
-                    print(f"[退出拦截] 本体清点取不到卡片标题 {mid}：{exc}",
-                          file=sys.stderr)
-                    return 1
+                    # 按 id 读不到 ≠ 卡片不存在：常见成因是 id 抄错一位（尾字符最像），
+                    # 少数是账号侧不可见。标题清点只认概念名，故用本轮声明的对象名
+                    # 逐个检索复核——命中同 id 说明卡在、读层有问题；命中别的 id 说明
+                    # 业务对象另有其卡（这时该核的是 id，不是重写）。
+                    info = None
+                    for cand in list(bodies) + list(objs):
+                        if cand == "none":
+                            continue
+                        try:
+                            _checks, info = _vrun(mid, hint=cand)
+                            break
+                        except Exception:  # noqa: BLE001
+                            continue
+                    if info is None:
+                        print(f"[退出拦截] 本体清点取不到卡片标题 {mid}：{exc}"
+                              f"\n  已按本轮对象名检索复核仍未命中。先逐字核对 id"
+                              f"（base64 尾部 3/z、6/y 最易抄混），再确认该卡是否在云端；"
+                              f"不得据此重写这张卡。",
+                              file=sys.stderr)
+                        return 1
                 titles[mid] = (info.get("second") or "").strip()
             missing = [b for b in bodies if b not in titles.values()]
             if missing:

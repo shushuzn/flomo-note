@@ -105,30 +105,76 @@ def _default_client():
     return FC.FlomoClient(token)
 
 
-def fetch(memo_id: str, client=None):
+def search_card(client, memo_id: str, hint: str):
+    """按概念名检索，只认 id 完全相等的命中（复核用）。
+
+    存在的理由：账号里确有「`memo_batch_get` 按 id 不返回、`memo_search` 能搜到」
+    的形态，而**更常见的是 id 抄错一位**（`…ODE3` 与 `…ODEz`、`…NjE0` 与 `…MjE0`
+    这类 base64 尾部字符最像）。此前一律报「未返回卡片」，两种情形分不开：前者
+    只能只报告，后者该去核 id——实测曾把抄错的 id 当成「卡已写入但复核失败」，
+    既违反退出码 5 的「不改写不重发」，也把问题误挂到账号侧。
+    """
+    sc = FC.tool_data(client.tool("memo_search", {"keywords": hint, "limit": 50}))
+    for m in sc.get("memos") or []:
+        if m.get("id") == memo_id:
+            return m
+    return None
+
+
+def fetch(memo_id: str, client=None, hint: str | None = None):
     """取回卡片全文。`client` 可注入（用例传假 client，避免联网）。
 
     回包解析走 `FC.tool_data`（唯一实现）。此前是 `structuredContent or res`——
     形态一变就把**整个回包信封**当卡片，`memos` 取不到即报「回读失败：未返回卡片」，
     把「协议变了」误诊成「云端没有这张卡」，接着就会有人去重建一张重复卡。
+
+    `hint` 给概念名时，按 id 读不到会再按概念名检索复核：命中同 id 的卡标
+    `_read_via="search"` 返回（正文是检索回包，中段可能被平台挖空，**不能**当
+    逐字回读用，调用方须据此显式降级）。两者都不中才报「未返回卡片」，且文案里
+    写明要先核 id 逐字——不把「读不到」直接读成「没写进去」。
     """
     client = client or _default_client()
     sc = FC.tool_data(client.tool("memo_batch_get", {"ids": [memo_id]}))
     memos = sc.get("memos") or []
-    if not memos:
-        raise RuntimeError(f"回读失败：未返回卡片 {memo_id}")
-    return memos[0]
+    if memos:
+        return memos[0]
+    if hint:
+        hit = search_card(client, memo_id, hint)
+        if hit:
+            hit = dict(hit)
+            hit["_read_via"] = "search"
+            return hit
+    raise RuntimeError(
+        f"回读失败：未返回卡片 {memo_id}"
+        f"（先逐字核对 id：base64 尾部的 3/z、6/y 最易抄混；"
+        f"id 抄错一位与「卡真没写进去」在回包上完全同形，别据此重写卡片）"
+    )
 
 
-def run(memo_id: str, client=None, draft_path=None):
+def _draft_hint(draft_path):
+    """草稿第二行是概念名（H6 的签名），拿它做按 id 读不到时的检索复核。"""
+    if not draft_path:
+        return None
+    try:
+        meaningful = [ln.strip() for ln in
+                      Path(draft_path).read_text(encoding="utf-8").split("\n") if ln.strip()]
+    except OSError:
+        return None
+    return meaningful[1] if len(meaningful) > 1 else None
+
+
+def run(memo_id: str, client=None, draft_path=None, hint=None):
     """返回 (检查项列表, 卡片元信息)。检查项为 (名称, 是否通过, 详情)。
 
     `draft_path` 给本地草稿路径时，追加一项机械比对：把云端回读与草稿按
     `FC._norm_body` 同口径归一化后逐字比（丢空行 / 还原转义 / 去行内水平
     空白）——这三类差异都由平台层决定，不参与比对；行界与所有非转义字符
     不宽容。不传草稿时只报数字，不假装对过账。
+
+    `hint` 为概念名，按 id 读不到时用它检索复核（见 `fetch`）；草稿在手时自动取第二行。
     """
-    memo = fetch(memo_id, client)
+    memo = fetch(memo_id, client, hint=hint or _draft_hint(draft_path))
+    degraded = memo.get("_read_via") == "search"
     content = memo.get("content") or ""
     raw = content.replace("\r\n", "\n").replace("\r", "\n")
     # 平台读接口把换行连同标签行回成 `#标签<br>` 的形态，全库一致。它是外层渲染记号，
@@ -142,6 +188,12 @@ def run(memo_id: str, client=None, draft_path=None):
     truncated = bool(memo.get("content_truncated"))
     checks.append(("回读完整（未被截断）", not truncated,
                    "截断时字数与结构判断都不可信，须换 memo_batch_get 重取"))
+    if degraded:
+        # 按 id 读不到、靠检索复核取回的卡：存在性与标题可信，正文不可信（中段被挖空）。
+        # 这一项恒不过，不让「字数看着够」冒充「逐字回读过」。
+        checks.append(("按 id 回读且逐字可比（非检索降级）", False,
+                       "该卡按 id 读取返回空，正文取自概念名检索回包，中段可能被挖空："
+                       "标题可用，逐字比对与 H11 人读未成立"))
 
     first = lines[0].strip() if lines else ""
     second = lines[1].strip() if len(lines) > 1 else ""
@@ -210,7 +262,8 @@ def run(memo_id: str, client=None, draft_path=None):
         "second": second,
         "tail": nonempty[-1] if nonempty else "",
         "render_padded": render_padded,
-        "draft_compared": bool(draft_path),
+        "draft_compared": bool(draft_path) and not degraded,
+        "read_via": "search" if degraded else "batch_get",
         "warnings": list(dict.fromkeys(VM.WARN)),
         # 人读全文用：已还原渲染层补的空行，形态与本地草稿一致（不是 _norm_body 那个
         # 丢空行/去空白的比对口径——那个只用来判等，拿去打印会把排版压成一坨）。
@@ -218,7 +271,7 @@ def run(memo_id: str, client=None, draft_path=None):
         "content": norm,
     }
 
-    if draft_path:
+    if draft_path and not degraded:
         draft = Path(draft_path).read_text(encoding="utf-8")
         a, b = FC._norm_body(draft), net
         if a == b:
