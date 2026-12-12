@@ -6,7 +6,8 @@
 流程在原地空转：词已经说明要写什么，链不链接是执行侧该解决的事。
 
 做法固定成一条链，每一步都有判据、失败也不回头问用户：
-  1. `search_web` 现搜（引擎直连那一路，与流程第 2 步同一实现）；
+  1. 同词已有平台搜索回执（未过期）→ 直接用回执里的地址当候选，不再打引擎；
+     没有回执才 `search_web` 现搜（引擎直连那一路，与流程第 2 步同一实现）；
   2. 按结果顺序逐条真抓，抽正文、裁首尾噪音；
   3. 只收「术语词块在正文里真的出现」且长度过阈的那一条——抓到 200 却讲别的，
      正是本脚本要挡的假成功；
@@ -38,6 +39,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fetch_article as FA
+import receipt_util as RU
 import round_ledger
 import search_web as SW
 from cli_util import Opt, UsageError, cli_entry, force_utf8, parse_options
@@ -71,6 +73,36 @@ def _relevance(body: str, chunks: list[str]) -> tuple[int, int]:
     return sum(1 for c in chunks if c in body), len(chunks)
 
 
+def _from_receipts(q: str, now: float | None = None) -> list[dict]:
+    """平台搜索的回执优先：同词回执未过期就直接当候选源，不再打外部引擎。
+
+    流程第 2 步已定「环境搜索工具优先、脚本兜底」；取源这一步此前无脑打
+    引擎，等于把已经用平台搜索查过的词再交给 bing 查一遍——既是重复抓取，
+    也让回执里的地址与真正取到材料的地址分家。
+    """
+    import time
+
+    now = time.time() if now is None else now
+    out: list[dict] = []
+    seen: set[str] = set()
+    try:
+        records = RU.load()
+    except Exception:  # noqa: BLE001 — 回执坏了不该挡住取源
+        return out
+    for rec in records:
+        if (rec.get("query") or "").strip() != q:
+            continue
+        if now - float(rec.get("ts") or 0) > RU.ttl_seconds():
+            continue
+        for item in rec.get("results") or []:
+            url = str(item.get("url") or "").strip()
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            out.append({"title": item.get("title", ""), "url": url, "snippet": ""})
+    return out
+
+
 def hunt(term: str, query: str, min_chars: int, max_try: int,
          timeout: float, via: str, engines=None) -> dict:
     """搜一枪、逐条试抓；返回 {accepted, candidates, search}。
@@ -80,7 +112,14 @@ def hunt(term: str, query: str, min_chars: int, max_try: int,
     逐条抓取时仍按普通候选处理，抓不动就记原因换下一条，不把跳转页当成功。
     """
     q = query or term
-    report = SW.run_search(q, timeout=timeout, via=via, engines=engines or SW.DEFAULT_ENGINES)
+    cached = _from_receipts(q)
+    if cached:
+        # 平台搜索的回执排在引擎结果前面；有回执就不再打一次外部引擎
+        report = {"query": q, "engine_used": "receipt", "search_url": None,
+                  "results": cached, "verdict": {"ok": True, "matched": []},
+                  "rejected": []}
+    else:
+        report = SW.run_search(q, timeout=timeout, via=via, engines=engines or SW.DEFAULT_ENGINES)
     chunks = _chunks(term)
     seen: set[str] = set()
     tried: list[dict] = []

@@ -28,6 +28,7 @@ def check(label, ok, detail=""):
 
 tmp = Path(tempfile.mkdtemp(prefix="source_hunt_"))
 os.environ["FLOMO_ROUND_LEDGER"] = str(tmp / "rounds.json")
+os.environ["FLOMO_RECEIPT_PATH"] = str(tmp / "receipts.json")
 
 _REAL = {}
 
@@ -127,6 +128,20 @@ try:
           got["accepted"])
     SH.SW.run_search = orig_run
     _restore()
+    # ⑦ 已有平台回执时不再打引擎：环境搜索优先、脚本只兜底
+    _install(["https://b.example/2"], {"https://b.example/2": good})
+    called = []
+    orig_run7 = SH.SW.run_search
+    SH.SW.run_search = lambda q, **kw: (called.append(q) or {
+        "engine_used": None, "search_url": None, "results": [], "rejected": [],
+    })
+    SH.RU.add("绿债", [{"title": "平台页", "url": "https://b.example/2"}],
+              source="import", via="platform")
+    got7 = SH.hunt("绿债", "", 100, 5, 5.0, "direct")
+    check("有回执时不打外部引擎", called == [], called)
+    check("回执地址直接当候选", (got7["accepted"] or {}).get("url") == "https://b.example/2",
+          got7["accepted"])
+    SH.SW.run_search = orig_run7
 finally:
     _restore()
 
