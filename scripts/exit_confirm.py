@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import postcheck_util
 import receipt_util
 import round_ledger
 
@@ -210,6 +211,16 @@ def main():
                   f"\n  账本会把它们记成新建，报告就会把更新卡写进「新建：」段。"
                   f"\n  补上 `--updated {','.join(forgot)}` 再关账。",
                   file=sys.stderr)
+            return 1
+        # 复盘（第 10 步）是阻塞项，此前没有任何东西检查它跑没跑：publish 与
+        # verify_card 都过、关账照常打印「已关闭」，漏跑复盘与跑完复盘外观相同。
+        # 判据取 dedup.py --id 落的凭证，逐张核对本轮 --published。
+        not_reviewed = postcheck_util.missing(published)
+        if not_reviewed:
+            print(f"[退出拦截] 这些卡还没跑复盘（dedup.py --id 无凭证）："
+                  f"{', '.join(not_reviewed)}"
+                  f"\n  第 10 步复盘是阻塞项：逐张 `python3 scripts/dedup.py --id <id>`"
+                  f"（并现查标签簇）跑完再关账。", file=sys.stderr)
             return 1
         updated_arg = ",".join(updated)
         backfilled, missed, repeat = [], [], []

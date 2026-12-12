@@ -11,6 +11,7 @@ COVERS = ("dedup",)
 import contextlib
 import importlib.util
 import io
+import os
 import sys
 from pathlib import Path
 
@@ -190,6 +191,24 @@ def test_failure_not_empty():
           "不等于无命中" in err and "无命中" not in out, (out, err))
 
 
+def test_recommended_writes_postcheck():
+    """复盘路跑过即落凭证：关账闸门据它判「第 10 步有没有做」。
+
+    只打印「已复查」不算数——凭证才是可回读的证据；`--keywords` 那一路不该写。
+    """
+    import tempfile
+    dirp = Path(tempfile.mkdtemp(prefix="postcheck_dedup_"))
+    os.environ["FLOMO_POSTCHECK_DIR"] = str(dirp)
+    client = FakeClient(recommended=[card("R1", "邻卡一")],
+                        batch={"R1": card("R1", "邻卡一")})
+    code, _out, _err = run(["--id", "SELF"], client)
+    check("复盘路写了凭证", (dirp / "SELF.json").exists(), code)
+    client2 = FakeClient(search_map={"甲": [card("K1", "甲卡")]})
+    run(["--keywords", "甲"], client2)
+    check("关键词路不冒充复盘", sorted(x.name for x in dirp.iterdir()) == ["SELF.json"],
+          sorted(x.name for x in dirp.iterdir()))
+
+
 def test_recommended_mode():
     client = FakeClient(
         recommended=[card("R1", "邻卡一")],
@@ -275,7 +294,7 @@ if __name__ == "__main__":
                test_default_full_cap_is_explicit, test_explicit_ids,
                test_id_and_keywords_together, test_dedup_across_keywords,
                test_no_full, test_failure_not_empty, test_recommended_mode,
-               test_bad_numeric_args, test_bad_option_syntax,
+               test_bad_numeric_args, test_recommended_writes_postcheck, test_bad_option_syntax,
                test_concept_line_with_blank_after_tags):
         fn()
     ok = all(RESULTS)

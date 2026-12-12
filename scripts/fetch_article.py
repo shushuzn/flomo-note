@@ -657,6 +657,27 @@ def ingest_paste(src: Path, ns: dict) -> int:
     return 0
 
 
+def looks_like_term(text: str) -> bool:
+    """判断位置参数是「主题词」还是写错的链接。
+
+    只认单段、无空白、无路径分隔符、无点号的短词（`绿债` / `chili`）；
+    `www.x.com`、`a b`、`/tmp/x` 这类仍是链接问题，不能被当成主题词放过去。
+    """
+    t = (text or "").strip()
+    if not t or len(t) > 20:
+        return False
+    return not any(ch in t for ch in (" ", "\t", "/", "\\", ".", ":", "?", "&"))
+
+
+def delegate_hunt(term: str) -> int:
+    """转给 source_hunt 取源并开账；返回它的退出码。"""
+    import subprocess
+
+    hunter = Path(__file__).with_name("source_hunt.py")
+    proc = subprocess.run([sys.executable, str(hunter), term], cwd=str(PROJECT_ROOT))
+    return proc.returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     force_utf8()
     args = list(sys.argv[1:] if argv is None else argv)
@@ -684,6 +705,12 @@ def main(argv: list[str] | None = None) -> int:
     allow_server = not ns["no_server"]
     echo = ns["echo"]
     if not url.lower().startswith(("http://", "https://")):
+        # 只给主题词时，流程第 1 步（SKILL「只给主题词时禁索要链接」）要求自己去
+        # 检索取源。此前这里报「不是 http(s) 链接」退出，执行者顺手就把话推回用户，
+        # 于是词已经说明要写什么、流程却原地空转——转交给 source_hunt 取源。
+        if looks_like_term(url):
+            print(f"[转交] 不是链接，按主题词自行取源：{url}")
+            return delegate_hunt(url)
         print(f"[失败] 不是 http(s) 链接：{url}", file=sys.stderr)
         return 1
 

@@ -459,6 +459,21 @@ def test_from_file_entry():
               err.getvalue())
 
 
+def test_term_delegates_to_hunt():
+    """只给主题词（`绿债` / `chili`）时不许报「不是链接」把话推回用户。
+
+    流程第 1 步要求自己取源；判据先落在「这串是什么」上，真取源由 source_hunt
+    负责（联网路径不在离线用例里跑）。
+    """
+    check("中文主题词会被转交", FA.looks_like_term("绿债"))
+    check("英文单词会被转交", FA.looks_like_term("chili"))
+    check("带域名的串仍算链接问题", not FA.looks_like_term("www.example.com"))
+    check("带空格的串仍算链接问题", not FA.looks_like_term("两个 词"))
+    check("路径不算主题词", not FA.looks_like_term("/tmp/x"))
+    check("空串不算主题词", not FA.looks_like_term("  "))
+    check("超长串不算主题词", not FA.looks_like_term("很长的主题词" * 5))
+
+
 if __name__ == "__main__":
     for fn in (test_decode, test_to_text, test_extract_site_pattern,
                test_extract_site_pattern_nested_divs,
@@ -468,7 +483,7 @@ if __name__ == "__main__":
                test_published_from_text, test_heading_gap, test_wechat_captcha,
                test_bad_numeric_args,
                test_url_is_positional, test_arxiv_fulltext_url, test_ledger_guard,
-               test_from_file_entry):
+               test_from_file_entry, test_term_delegates_to_hunt):
         fn()
     ok = all(RESULTS)
     print(f"\n{'全部通过' if ok else '存在失败'}（{len(RESULTS)} 项）")

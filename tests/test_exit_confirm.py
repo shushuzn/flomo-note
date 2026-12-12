@@ -64,10 +64,11 @@ def _decode(raw):
     return raw.decode("utf-8", errors="replace")
 
 
-def run(args):
+def run(args, **extra):
     env = {**os.environ, "FLOMO_ROUND_LEDGER": str(LEDGER),
            "FLOMO_SKILL_ROOT": str(SKILL_ROOT),
-           "FLOMO_RECEIPT_PATH": str(RECEIPTS)}
+           "FLOMO_RECEIPT_PATH": str(RECEIPTS),
+           "FLOMO_POSTCHECK_DIR": str(POSTCHECK), **extra}
     p = subprocess.run([sys.executable, str(SCRIPT), "--skip-fetch", *args],
                        cwd=ROOT, capture_output=True, timeout=60, env=env)
     return p.returncode, _decode(p.stdout), _decode(p.stderr)
@@ -103,6 +104,14 @@ RECEIPTS.write_text(json.dumps({"receipts": [{
                                    "url": "https://example.com/a", "snippet": "某对象是..."}]}]},
     ensure_ascii=False), encoding="utf-8")
 URL = "https://example.com/article"
+# 复盘凭证：本节测的是四项齐备与 id 对账，复盘闸门另有用例；先给两条会走到
+# 关账的 id 记上凭证，别让新加的判据在别的用例上假红。
+POSTCHECK = tmp / "postcheck"
+POSTCHECK.mkdir(exist_ok=True)
+for _mid in ("MjY0MDk0NDkw", "MjY0MDk0NTEy"):
+    (POSTCHECK / f"{_mid}.json").write_text(
+        json.dumps({"id": _mid, "kind": "dedup-id", "ts": int(__import__("time").time())}),
+        encoding="utf-8")
 try:
     # ① 四个必填参数一个都不能省
     rc, out, err = run([])
@@ -306,6 +315,16 @@ try:
                     os.environ[k] = v
         check(f"本体清点：{label}", b_rc == want,
               f"rc={b_rc}, out={b_out[:160]!r}, err={b_err[:160]!r}")
+
+    # 复盘（第 10 步）此前没有任何东西检查：publish 与 verify_card 都过、关账
+    # 照常打印「已关闭」，漏跑复盘与跑完复盘外观完全相同。判据取 dedup.py --id
+    # 落下的凭证，缺凭证即拦。
+    _lm.open_round(URL, "/tmp/x.txt")
+    nr_rc, _, nr_err = run(["--url", URL, "--objects", "对象甲",
+                            "--published", "MjY0MDk0NDkw", "--bodies", "none"],
+                           FLOMO_POSTCHECK_DIR=str(tmp / "empty_postcheck"))
+    check("没跑复盘（无凭证）关账被拦", nr_rc == 1 and "复盘" in nr_err,
+          f"rc={nr_rc}, err={nr_err[:200]!r}")
 
     print("---")
     print("全部通过" if all(RESULTS) else "存在失败用例")

@@ -33,6 +33,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+import postcheck_util  # noqa: E402
 from cli_util import Opt, UsageError, cli_entry, force_utf8, parse_options  # noqa: E402
 from flomo_client import (  # noqa: E402
     FlomoClient,
@@ -260,6 +261,11 @@ def main(argv: list[str] | None = None, client=None) -> int:
 
     all_ids = fetched + rest
     print(f"\n[汇总] 唯一卡 {len(all_ids)} 张：{', '.join(all_ids) if all_ids else '无'}")
+    if anchor:
+        # 复盘凭证：第 10 步的 --id 复查跑过一次，就给这张卡留一条；exit_confirm
+        # 关账时逐张核对，没有凭证即视为「没跑复盘」，不放行。
+        path = postcheck_util.record(anchor)
+        print(f"[复盘] 已记复盘凭证：{path.name}")
     return 0
 
 
