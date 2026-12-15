@@ -39,6 +39,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from cli_util import Opt, UsageError, cli_entry, force_utf8, parse_options  # noqa: E402
 from flomo_client import (  # noqa: E402
+    BATCH_GET_MAX,
     FlomoClient,
     FlomoError,
     _result_memos,
@@ -48,7 +49,7 @@ from flomo_client import (  # noqa: E402
 from memo_util import find_truncation, memo_signature  # noqa: E402
 from tag_index import fetch_top  # noqa: E402
 
-BATCH_LIMIT = 10  # 服务端 memo_batch_get 单次上限，超过即整批报错
+BATCH_LIMIT = BATCH_GET_MAX  # 取全文每批张数，口径见 flomo_client.BATCH_GET_MAX
 MAX_LIMIT = 50    # memo_search 单次返回上限（服务端硬上限，无分页参数）
 
 _OPTS = [

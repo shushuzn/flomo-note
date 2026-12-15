@@ -13,7 +13,7 @@ const TOOL_JSON_LIMIT = 4000;
 
 /* 多选取全文的单次上限，必须与服务侧 `console_cloud.BATCH_MAX` 一致
    （test_console_web 有跨层对齐断言）。超出的条数由界面显式提示，不静默丢弃。 */
-const BATCH_LIMIT = 10;
+const BATCH_LIMIT = 5;
 
 const VIEW_META = {
   notes:     { title: "云端笔记", sub: "列 / 搜卡片：关键词 · 标签 · 起止日期 · 来源 · 是否含标签；点开读全文、相关笔记，或新建与编辑" },

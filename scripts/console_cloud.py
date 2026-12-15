@@ -118,8 +118,8 @@ REPO_ROOT = SCRIPT_DIR.parent
 # `memo_search` 单次返回的云端上限：给再大也只会回这么多，界面须据此提示「还能继续筛」。
 MAX_LIMIT = 50
 DEFAULT_LIMIT = 20
-# `memo_batch_get` 单次上限（云端硬限 10 条）。
-BATCH_MAX = 10
+# `memo_batch_get` 单批张数，口径与 flomo_client.BATCH_GET_MAX 一致（10 条整批会被 503 拒）。
+BATCH_MAX = 5
 # `tag_tree` 的条数上限与默认值（云端 limit 最多 1000）。
 TAG_MAX_LIMIT = 1000
 TAG_DEFAULT_LIMIT = 200

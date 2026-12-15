@@ -106,8 +106,8 @@ def test_id_dedup_and_batching():
     )
     code, out, _err = run(["--keywords", "甲", "--max-full", "20"], client)
     batches = [c for c in client.calls if c[0] == "memo_batch_get"]
-    check("12 张卡分两批取全文（单批 ≤10）",
-          [len(b[1]["ids"]) for b in batches] == [10, 2],
+    check("12 张卡按每批 ≤5 分三批取全文",
+          [len(b[1]["ids"]) for b in batches] == [5, 5, 2],
           [len(b[1]["ids"]) for b in batches])
     check("去重后汇总 12 张", "[汇总] 唯一卡 12 张" in out, out[-200:])
     check("退出码 0（批处理路）", code == 0, code)

@@ -61,6 +61,13 @@ ENDPOINT = "https://flomoapp.com/mcp"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _IDS = itertools.count(1)
 
+# `memo_batch_get` 每批张数。服务端上限写的是 10 条，但**按 10 条取全文整批会被拒**：
+# 边缘等上游约 4 秒就断，回 `HTTP 503 upstream connect error … connection timeout`，
+# 而这一批里只要有一张卡就整批失败，于是闸门在「取命中全文」这一步必然过不去。
+# 实测同一批 12 张命中：10 条一批连续三次 503，8 条 1.9 秒、6 条 2.3 秒、5 条 2.3～4.2 秒都正常。
+# 故统一按 5 条一批发，留一倍余量；改这个数就是改全机的取全文节奏，别只改一处。
+BATCH_GET_MAX = 5
+
 # 不幂等的工具：重复执行会产生第二张卡，或让读数变化。
 # **回包没回来时绝不许换出口重发**——`memo_create` 的签名幂等有索引滞后窗口
 # （实测 13 秒内重发即重复建卡），所以「重试」在这里不是省事，是造脏数据。

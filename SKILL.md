@@ -310,7 +310,7 @@ description: Use when the user sends a link, asks to save an article, clip a web
 - 读：`memo_search` / `memo_batch_get` / `memo_recommended` / `tag_tree` / `tag_search`；写只有 `memo_create` / `memo_update` / `tag_rename`。参数名以 `--help` 为准。
 - **无 `memo_delete`**（物理删除只能用户在 App 内做）；**无 `memo_merge`**（合并 = 并入主卡 + 源卡退场，H9/H23）。
 - **概念名只一个取法**：`memo_util.memo_signature`（首个非空行是标签段，其后首个非空行是概念名）；云端可能插空行，按物理行号取会取成空串，展示与签名都走它。
-- **两个读接口的「少给」是常态**：`memo_search` / `memo_recommended` 截断中段，`memo_batch_get` 一次 10 张长卡会静默少回；缺的 id 逐张补取，补不到才是卡已删。
+- **两个读接口的「少给」是常态**：`memo_search` / `memo_recommended` 截断中段，`memo_batch_get` 一次 5 张长卡会静默少回；缺的 id 逐张补取，补不到才是卡已删。
 - 禁传 `linked_memos`（H12）；端点、鉴权、代理见 `ENVIRONMENT.md`。
 
 ### 同轮多链接：先全后并，别边抓边写

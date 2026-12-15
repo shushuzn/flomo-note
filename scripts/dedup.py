@@ -36,6 +36,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 import postcheck_util  # noqa: E402
 from cli_util import Opt, UsageError, cli_entry, force_utf8, parse_options  # noqa: E402
 from flomo_client import (  # noqa: E402
+    BATCH_GET_MAX,
     FlomoClient,
     FlomoError,
     ServerRefusal,
@@ -44,7 +45,7 @@ from flomo_client import (  # noqa: E402
 )
 from memo_util import memo_signature  # noqa: E402
 
-BATCH_LIMIT = 10  # 服务端 memo_batch_get 单次上限，超过即整批报错
+BATCH_LIMIT = BATCH_GET_MAX  # 取全文每批张数，口径见 flomo_client.BATCH_GET_MAX
 
 _OPTS = [
     Opt("--keywords", "keywords_raw", default="",

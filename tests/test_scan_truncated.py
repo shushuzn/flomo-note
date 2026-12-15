@@ -174,7 +174,7 @@ def test_batching_and_dedup():
     )
     code, out = run(["--tags", "A/甲,B/乙"], client)
     batches = [c for c in client.calls if c[0] == "memo_batch_get"]
-    check("单批 ≤10 张", [len(b[1]["ids"]) for b in batches] == [10, 2],
+    check("单批 ≤5 张", [len(b[1]["ids"]) for b in batches] == [5, 5, 2],
           [len(b[1]["ids"]) for b in batches])
     check("跨标签去重后 12 张", "候选 12 张" in out, out[-300:])
     check("退出码 0", code == 0, code)

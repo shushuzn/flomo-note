@@ -93,6 +93,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cli_util import cli_entry
 from flomo_client import (
+    BATCH_GET_MAX,
     FlomoClient,
     FlomoError,
     _result_memos,
@@ -754,9 +755,9 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
     all_hit_ids = list(keyword_memos)
     if all_hit_ids:
         print(f"\n═══ 查重命中 {len(all_hit_ids)} 张卡，全文如下（必须逐张确认不是重复）═══")
-        # 分批取，每批≤10
-        for i in range(0, min(len(all_hit_ids), 20), 10):
-            chunk = all_hit_ids[i:i+10]
+        # 分批取，每批≤BATCH_GET_MAX（10 条整批会被边缘 503 拒，见该常量注释）
+        for i in range(0, min(len(all_hit_ids), 20), BATCH_GET_MAX):
+            chunk = all_hit_ids[i:i+BATCH_GET_MAX]
             res = client.tool("memo_batch_get", {"ids": chunk})
             memos = _result_memos(res)
             for m in memos:
@@ -859,9 +860,10 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
                 else:
                     miss_ids.append(_mid)
             fetched = {}
-            for _i in range(0, len(miss_ids), 10):
+            for _i in range(0, len(miss_ids), BATCH_GET_MAX):
                 _res = _result_memos(
-                    client.tool("memo_batch_get", {"ids": miss_ids[_i:_i + 10]}))
+                    client.tool("memo_batch_get",
+                                {"ids": miss_ids[_i:_i + BATCH_GET_MAX]}))
                 for _m in _res:
                     _mid = _m.get("id")
                     if _mid in candidates and not _m.get("content_truncated") \
@@ -905,8 +907,8 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
                              + sweep_rec["attr_concepts"]]
         if _ids_needing_read:
             print("\n═══ 同名/近名候选全文（逐张对照后再决定新建或更新）═══")
-            for _i in range(0, len(_ids_needing_read), 10):
-                _chunk = _ids_needing_read[_i:_i + 10]
+            for _i in range(0, len(_ids_needing_read), BATCH_GET_MAX):
+                _chunk = _ids_needing_read[_i:_i + BATCH_GET_MAX]
                 _memos = _result_memos(client.tool("memo_batch_get", {"ids": _chunk}))
                 for _m in _memos:
                     print(f"── {_m.get('id')} | {_m.get('word_count')} 字")
