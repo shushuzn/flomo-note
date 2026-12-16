@@ -612,6 +612,13 @@ ROLE_OR_ORG_TOKENS = (
     "大使", "秘书", "专员", "督察", "巡视", "代表", "董事", "监事", "办公厅", "委员会",
     "政府", "法院", "检察院", "纪委", "监委", "公安", "公司", "集团", "管理局", "署", "办",
     "中心", "学校", "医院", "银行", "大学", "学院", "研究所", "研究院")
+# 职务名尾词：名字带其一即按「职务卡」处理。与上面的机构词分开——机构卡（`某局`）
+# 不要求标「被查」，只有职务（`…部长``…秘书长``…副省长`）才要。
+ROLE_SUFFIX_TOKENS = (
+    "书记", "部长", "省长", "市长", "县长", "区长", "镇长", "乡长", "主任", "局长", "厅长",
+    "院长", "校长", "馆长", "所长", "站长", "社长", "队长", "组长", "庭长", "检察长",
+    "秘书长", "董事长", "总经理", "经理", "行长", "司长", "处长", "科长", "参赞", "大使",
+    "秘书", "专员", "督察", "委员", "主席", "代表", "董事", "监事", "总理", "总裁")
 CONCEPT_NOT_PERSON = frozenset((
     "留置", "双开", "审查调查", "纪律审查", "监察调查", "受贿", "贪污", "渎职", "纪律处分",
     "党纪处分", "政务处分", "职务违法", "职务犯罪", "巡视", "巡察", "举报", "八项规定",
@@ -636,6 +643,23 @@ def _check_under_investigation_name(lines):
     err(f"概念名「{core}」是通报当事人的姓名：被查干部不以姓名为概念名（H36），"
         f"换成他担任的职务（如「某市市长」），卡内写这个职务的历任人员、按任期先后排列，"
         f"被查者标「被查」，口径停在「涉嫌 / 正接受」；不列该人历任过哪些职务")
+
+
+def _check_post_card_mark(lines):
+    """5.16) 职务卡未标「被查」（ERR）：通报语境里的职务卡须在历任人员行点出被查（H36）。"""
+    idx = concept_name_index(lines)
+    if idx is None:
+        return
+    name = lines[idx].strip()
+    content = "\n".join(lines)
+    if not name or not UNDER_INVESTIGATION_RE.search(content):
+        return
+    core = re.sub(r"[（(].*?[)）]", "", name).strip()
+    if not any(t in core for t in ROLE_SUFFIX_TOKENS):
+        return
+    if "被查" in content:
+        return
+    err(f"职务卡「{core}」没有标出被查：通报语境里，该职务的历任人员行须写明谁在任内被查（H36）")
 
 
 def _check_carrier(lines):
@@ -1490,6 +1514,7 @@ def check(content):
     _check_carrier(lines)                 # 5.6) 载体元信息
     _check_quiz_context(content)          # 5.14) 题库 / 试卷语境
     _check_under_investigation_name(lines)  # 5.15) 被查干部以姓名为卡名
+    _check_post_card_mark(lines)          # 5.16) 职务卡未标被查
     _check_event_source(lines)            # 5.8) 事件来源信息
     _check_bracket_signature(lines)       # 5.11) 括号署名
     _check_template_echo(content, lines)  # 5.7) 模板前缀回显
