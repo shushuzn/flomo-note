@@ -594,13 +594,18 @@ def _check_quiz_context(content):
             "）：题目结构归载体，卡片只写被问到的那一个概念（H35）")
 
 
-# 5.15) 被查干部以姓名为卡名（ERR）：通报类素材的主体换成职务（H36）。
-# 判据是两条同时成立：正文出现通报语境，且概念名是「姓氏起头 + 2–6 个汉字」的人名形态。
+# 5.15) 干部以姓名为卡名（ERR）：干部人事素材的主体换成职务（H36）。
+# 判据是两条同时成立：素材是干部人事类（正文出现通报语境，或首行标签落在干部人事簇），
+# 且概念名是「姓氏起头 + 2–6 个汉字」的人名形态。在任干部与在查干部同等对待：
+# 主体是职务本身，人名只在卡内「历任人员」行出现。
 # 只写在读侧、不做语义推断：带职务 / 机构词的名（`某市市长`、`某局`）一律放行，
 # 罪名与制度名（留置、双开、受贿）按白名单放行——它们本身就是概念，不是当事人。
 UNDER_INVESTIGATION_RE = re.compile(
     r"涉嫌严重违纪违法|严重违纪违法|接受纪律审查和监察调查|接受审查调查|"
     r"被留置|被双开|开除党籍|开除公职")
+# 干部人事簇：首行标签带其一即按干部素材处理，不再依赖通报语境。
+# 在任干部没有「被查」字样，旧实现因此漏放——这是本条从「被查」扩到「干部」的落点。
+LEADER_CADRE_TAG_TOKENS = ("人事", "干部", "反腐")
 COMMON_SURNAMES = frozenset(
     "王李张刘陈杨黄赵吴周徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程"
     "苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏付方邹熊秦白江阎薛尹段雷黎史龙陶贺顾毛郝龚邵万钱"
@@ -618,20 +623,29 @@ ROLE_SUFFIX_TOKENS = (
     "书记", "部长", "省长", "市长", "县长", "区长", "镇长", "乡长", "主任", "局长", "厅长",
     "院长", "校长", "馆长", "所长", "站长", "社长", "队长", "组长", "庭长", "检察长",
     "秘书长", "董事长", "总经理", "经理", "行长", "司长", "处长", "科长", "参赞", "大使",
-    "秘书", "专员", "督察", "委员", "主席", "代表", "董事", "监事", "总理", "总裁")
+    "秘书", "专员", "督察", "委员", "主席", "代表", "董事", "监事", "总理", "总裁",
+    "党组", "成员", "常委")
 CONCEPT_NOT_PERSON = frozenset((
     "留置", "双开", "审查调查", "纪律审查", "监察调查", "受贿", "贪污", "渎职", "纪律处分",
     "党纪处分", "政务处分", "职务违法", "职务犯罪", "巡视", "巡察", "举报", "八项规定",
     "四风", "廉洁", "监察法", "处分条例"))
 
 
+def _is_cadre_material(lines):
+    """干部人事素材判据：正文有通报语境，或首行标签落在干部人事簇（含在任干部）。"""
+    content = "\n".join(lines)
+    if UNDER_INVESTIGATION_RE.search(content):
+        return True
+    return any(t in lines[0] for t in LEADER_CADRE_TAG_TOKENS)
+
+
 def _check_under_investigation_name(lines):
-    """5.15) 被查干部以姓名为卡名（ERR）：通报类素材改立职务卡（H36）。"""
+    """5.15) 干部以姓名为卡名（ERR）：干部人事素材改立职务卡（H36）。"""
     idx = concept_name_index(lines)
     if idx is None:
         return
     name = lines[idx].strip()
-    if not name or not UNDER_INVESTIGATION_RE.search("\n".join(lines)):
+    if not name or not _is_cadre_material(lines):
         return
     core = re.sub(r"[（(].*?[)）]", "", name).strip()
     if core in CONCEPT_NOT_PERSON or any(t in core for t in ROLE_OR_ORG_TOKENS):
@@ -640,26 +654,33 @@ def _check_under_investigation_name(lines):
         return
     if core[0] not in COMMON_SURNAMES:
         return
-    err(f"概念名「{core}」是通报当事人的姓名：被查干部不以姓名为概念名（H36），"
+    err(f"概念名「{core}」是干部姓名：干部不以姓名为概念名（H36），"
         f"换成他担任的职务（如「某市市长」），卡内写这个职务的历任人员、按任期先后排列，"
-        f"被查者标「被查」，口径停在「涉嫌 / 正接受」；不列该人历任过哪些职务")
+        f"在任者标「在任」、被查者标「被查」；不列该人历任过哪些职务")
 
 
 def _check_post_card_mark(lines):
-    """5.16) 职务卡未标「被查」（ERR）：通报语境里的职务卡须在历任人员行点出被查（H36）。"""
+    """5.16) 职务卡未标任职状态（ERR）：干部人事素材里的职务卡须点出在任 / 被查（H36）。"""
     idx = concept_name_index(lines)
     if idx is None:
         return
     name = lines[idx].strip()
     content = "\n".join(lines)
-    if not name or not UNDER_INVESTIGATION_RE.search(content):
+    if not name or not _is_cadre_material(lines):
         return
     core = re.sub(r"[（(].*?[)）]", "", name).strip()
     if not any(t in core for t in ROLE_SUFFIX_TOKENS):
         return
+    content_has = "\n".join(lines)
     if "被查" in content:
         return
-    err(f"职务卡「{core}」没有标出被查：通报语境里，该职务的历任人员行须写明谁在任内被查（H36）")
+    if UNDER_INVESTIGATION_RE.search(content_has):
+        err(f"职务卡「{core}」没有标出被查：通报语境里，该职务的历任人员行须写明谁在任内被查（H36）")
+        return
+    if "在任" in content or "现任" in content:
+        return
+    err(f"职务卡「{core}」没有标出任职状态：干部人事素材里，该职务的历任人员行须写明"
+        f"谁在任、谁任内被查（H36）")
 
 
 def _check_carrier(lines):
