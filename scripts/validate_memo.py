@@ -147,7 +147,7 @@ _BARE_EMAIL = re.compile(
 BRACKET_RE = re.compile(r"[（(][^（()）]*[）)]")
 
 
-def _strip_bold(s):
+def _strip_bold(s: str) -> str:
     """剔除成对加粗 `**文字**`，只留单星号形态供斜体判定。
 
     必须先剔除再加粗占位再判斜体：`**文字**` 本身会被 _ITALIC_RE 的宽松前置断言
@@ -158,7 +158,7 @@ def _strip_bold(s):
     return re.sub(r"\*\*(?!\s)(?:(?!\*\*).)*?(?<!\s)\*\*", "", s)
 
 
-def _is_supported_tag(name):
+def _is_supported_tag(name: str) -> bool:
     """该 HTML 标签是否**本库允许**。
 
     注意不是「flomo 官方是否渲染」。`<mark>` 高亮与 `<u>` 下划线官方清单里都有、
@@ -168,7 +168,7 @@ def _is_supported_tag(name):
     return False
 
 
-def _unsupported_tags_in(s):
+def _unsupported_tags_in(s: str) -> list[str]:
     """返回该行不受支持的 HTML 标签名（去重、保序）。
 
     单字母标签的收紧规则（避免误伤数学记号）：纯文本里 `<R`、`<T` 极常见
@@ -197,15 +197,15 @@ def _unsupported_tags_in(s):
     return found
 
 
-def err(msg):
+def err(msg: str) -> None:
     ERR.append(msg)
 
 
-def warn(msg):
+def warn(msg: str) -> None:
     WARN.append(msg)
 
 
-def concept_name_index(lines):
+def concept_name_index(lines: list[str]) -> int | None:
     """返回概念名所在行号；取不到返回 None。
 
     概念名 = 标签段之后的首个非空行。**必须兼容两种形态**：本地草稿第 2 行
@@ -225,7 +225,7 @@ def concept_name_index(lines):
     return None
 
 
-def _is_table_row(s):
+def _is_table_row(s: str) -> bool:
     """判定是否真的是 Markdown 表格行。
 
     旧实现用 `s.count('|') >= 2`，把数学绝对值 `|p|≤r`、集合势 `|F(s)−F(t)|<2|s−t|`
@@ -243,7 +243,7 @@ def _is_table_row(s):
             and core.count("|") + core.count("｜") >= 2)
 
 
-def _check_truncation(content):
+def _check_truncation(content: str) -> None:
     """0) 截断占位符（ERR）：草稿取自检索回包时中段已被挖成占位符，属内容已缺失而非格式问题，故排在最前。"""
     # 0) 截断占位符：草稿一旦取自检索回包（memo_search / memo_recommended），长正文的
     # 中段就已被挖成 `...[此处省略N字]...`。它不是格式问题而是**内容已缺失**：
@@ -255,7 +255,7 @@ def _check_truncation(content):
             "（检索回包 memo_search / memo_recommended 都会把长正文中段挖掉）")
 
 
-def _check_tool_echo(content):
+def _check_tool_echo(content: str) -> None:
     """0b) 工具回包混入（ERR）：dedup / publish 的回显行只可能来自工具输出，卡片正文里不会合法出现。"""
     # 0b) 工具回包混入：与上一条同属「内容已被污染」，且同样对后续形态检查隐形
     # （汇总行落在正文末尾，不改首行、不改概念名、行数也正常）。放在同一位置，
@@ -267,7 +267,7 @@ def _check_tool_echo(content):
                 "取全文请用 memo_batch_get 现取，不要把 dedup / publish 的输出当草稿中转")
 
 
-def _check_tag_line(lines):
+def _check_tag_line(lines: list[str]) -> None:
     """1) 首行标签段（ERR）：只允许两级 #顶层/二级，禁裸顶层、三级及以上与疑似裸子标签。"""
     # 1) 首行标签段
     first = lines[0].strip()
@@ -301,7 +301,7 @@ def _check_tag_line(lines):
                 err(f"疑似裸子标签（无主标签前缀）：{t} —— 应写成 #主/子，否则会建出独立顶层标签")
 
 
-def _check_tag_gap(lines):
+def _check_tag_gap(lines: list[str]) -> None:
     """1b) 标签段后多空行（ERR）：概念名被空行隔开，云端取第二行读到空串。
 
     事故形态：本地草稿写「#标签\n\n概念名\n\n正文」，新建路由服务端规整成
@@ -317,7 +317,7 @@ def _check_tag_gap(lines):
             "删掉这个空行，让概念名紧接标签行")
 
 
-def _check_concept_layout(lines):
+def _check_concept_layout(lines: list[str]) -> None:
     """2) 概念名结构（ERR/WARN）：第二行应为概念名，标题后必须空一行接正文，概念名行不得是标签。"""
     # 2) 标签段后第二行应为概念名称标题（非空），第三行空行接正文
     # 注意：标签段后空行（line 2 = 空）是已知误报（flomo 存储层自动插空行），只提示不阻断
@@ -340,7 +340,7 @@ def _check_concept_layout(lines):
 _HEADING_RE = re.compile(r"^\s*要点\s*[:：]\s*$")
 
 
-def _check_heading_block(lines):
+def _check_heading_block(lines: list[str]) -> None:
     """2b) 缺「要点：」引导行（ERR）：H14 的正文骨架，没有它就不是卡片格式。
 
     为什么单列一项：此前格式组检查了标签行、概念名、加粗、要点里的小标签，
@@ -368,7 +368,7 @@ def _check_heading_block(lines):
 _GLUE_BULLET = re.compile(r"[^\n]- [^-—–\s][^\n]{0,14}：")
 
 
-def _check_bullet_break(lines):
+def _check_bullet_break(lines: list[str]) -> None:
     """2c) 要点未换行（ERR）：追加要点时少了换行，两条要点粘在同一行。
 
     事故形态：云端读回是「…适合做区域大气演化与气候影响研究- 塔体结构：不靠厚重
@@ -388,7 +388,7 @@ def _check_bullet_break(lines):
                 "补齐换行后再按主题把新增要点插到该在的位置，不要一律追加到末尾")
 
 
-def _check_body_length(content, lines):
+def _check_body_length(content: str, lines: list[str]) -> None:
     """3) 正文（ERR）：正文为空，或含标签段超过字数上限。"""
     # 3) 正文
     body = "\n".join(lines[1:]).strip()
@@ -402,7 +402,7 @@ def _check_body_length(content, lines):
             f"——超出须精简，或按 H7 拆分多事件")
 
 
-def _check_markup(lines):
+def _check_markup(lines: list[str]) -> None:
     """4) Markdown / HTML 残留（ERR/WARN）：本库禁一切强调语法，含加粗。"""
     # 4) Markdown / HTML 残留检测
     #
@@ -484,7 +484,7 @@ def _check_markup(lines):
                 f"（写入成功、回读少字），命令占位符请写成 pair origin 或 [origin]")
 
 
-def _check_inline_hash(lines):
+def _check_inline_hash(lines: list[str]) -> None:
     """4.5) 正文内 accidental #tag（ERR）：标签只写在首行，正文行内的 # 词一律判脏标签。"""
     # 4.5) 正文内 accidental #tag（flomo 会把任意 #xxx 当标签，造成脏标签）
     #      约定：标签只写在首行；正文行内的 #词 / #数字 / #( 等属意外，必须改。
@@ -505,7 +505,7 @@ def _check_inline_hash(lines):
                 f"数学里的球面导数等一并写作 ♯（U+266F）或改写成文字，勿用 ASCII 的 #")
 
 
-def _check_placeholders(content):
+def _check_placeholders(content: str) -> None:
     """5) 占位 / 生造来源风险（ERR）：example / placeholder / TODO / lorem。"""
     # 5) 占位 / 生造来源风险
     # 用 \b 词边界，避免误伤含 todo/lorem 子串的正常词（如 Mastodon、loremipsum 等）
@@ -513,7 +513,7 @@ def _check_placeholders(content):
         err("正文含 example/placeholder/TODO/lorem 占位，疑似未完成或生造内容")
 
 
-def _check_status_line(lines):
+def _check_status_line(lines: list[str]) -> None:
     """5.5) 旧格式状态行（WARN）：末两行 + 白名单修饰词 + 冒号式才提示，交人判断。"""
     # 5.5) 旧格式遗留检测：状态行 / 来源行（WARN 提示，不阻塞写云）
     # 卡片格式硬限：无状态行、无来源行。为避免误伤正文要点（如「电力来源：火电为主」这类
@@ -553,7 +553,7 @@ def _check_status_line(lines):
              f"若这是正文要点可忽略，若确为卡片级状态行请删除该行，把信息融入正文对应要点或直接省略")
 
 
-def _check_ascii_subscript(lines):
+def _check_ascii_subscript(lines: list[str]) -> None:
     """5.13) ASCII 下标（ERR）：`ω_F` `B_r` `O_F` 回读会被转义成反斜杠。
 
     flomo 把下划线按 Markdown 转义存起来，云端正文因此显示成「ω\\_F」——读者看到的是
@@ -586,7 +586,7 @@ QUIZ_CONTEXT_PATTERNS = [
 ]
 
 
-def _check_quiz_context(content):
+def _check_quiz_context(content: str) -> None:
     """5.14) 题库 / 试卷语境（ERR）：题目结构信息归载体，正文只写概念本身。"""
     labels = [label for pat, label in QUIZ_CONTEXT_PATTERNS if pat.search(content)]
     if labels:
@@ -631,7 +631,7 @@ CONCEPT_NOT_PERSON = frozenset((
     "四风", "廉洁", "监察法", "处分条例"))
 
 
-def _is_cadre_material(lines):
+def _is_cadre_material(lines: list[str]) -> bool:
     """干部人事素材判据：正文有通报语境，或首行标签落在干部人事簇（含在任干部）。"""
     content = "\n".join(lines)
     if UNDER_INVESTIGATION_RE.search(content):
@@ -639,7 +639,7 @@ def _is_cadre_material(lines):
     return any(t in lines[0] for t in LEADER_CADRE_TAG_TOKENS)
 
 
-def _check_under_investigation_name(lines):
+def _check_under_investigation_name(lines: list[str]) -> None:
     """5.15) 干部以姓名为卡名（ERR）：干部人事素材改立职务卡（H36）。"""
     idx = concept_name_index(lines)
     if idx is None:
@@ -659,7 +659,7 @@ def _check_under_investigation_name(lines):
         f"在任者标「在任」、被查者标「被查」；不列该人历任过哪些职务")
 
 
-def _check_post_card_mark(lines):
+def _check_post_card_mark(lines: list[str]) -> None:
     """5.16) 职务卡未标任职状态（ERR）：干部人事素材里的职务卡须点出在任 / 被查（H36）。"""
     idx = concept_name_index(lines)
     if idx is None:
@@ -683,7 +683,7 @@ def _check_post_card_mark(lines):
         f"谁在任、谁任内被查（H36）")
 
 
-def _check_carrier(lines):
+def _check_carrier(lines: list[str]) -> None:
     """5.6) 卡片载体元信息（ERR/WARN）：截图 / 讲义 / 页码 / UP主 等取材交代，含概念名行的载体词提示。"""
     # 5.6) 卡片载体元信息检测（ERR）
     # 把"B 站数学直播截图，UP 主…""某课程讲义，定义 3"这类
@@ -740,7 +740,7 @@ def _check_carrier(lines):
     )
     carrier_weak = re.compile(r"视频|音频|回放|演讲|发布会|访谈|播客|直播")
 
-    def _bracket_is_enum(grp):
+    def _bracket_is_enum(grp: str) -> bool:
         """括号内是不是**多项并列清单**（含顿号/分号）。
 
         出处标注括号里通常只有材料名（可能带页码/日期），不会用顿号串起一串
@@ -749,9 +749,10 @@ def _check_carrier(lines):
         """
         return bool(re.search(r"[、；;]", grp[1:-1]))
 
-    def _carrier_scan(line_no, text, only_brackets):
+    def _carrier_scan(line_no: int, text: str, only_brackets: bool) -> tuple[list[str], list[str]]:
         """扫描一行，返回 (强/标注类命中列表, 歧义类命中列表)；only_brackets=True 时只查括号注释。"""
-        hard, soft = [], []
+        hard: list[str] = []
+        soft: list[str] = []
         if not text.strip():
             return hard, soft
         groups = BRACKET_RE.findall(text)
@@ -802,7 +803,7 @@ def _check_carrier(lines):
              f"不要用取材方式（截图 / 讲义 / 课件 等）命名")
 
 
-def _check_event_source(lines):
+def _check_event_source(lines: list[str]) -> None:
     """5.8) 事件来源信息（ERR）：报道方 / 通报方 / 发布方一律不得写入正文，含概念名括号内的通报方。"""
     # 5.8) 事件来源信息检测（ERR，硬阻断）——对应 SKILL H15 / H16。
     # 背景：5.5) 只在「末两行 + 冒号式 + 200 字内」才 WARN，正文首句的
@@ -1134,7 +1135,7 @@ _DATE_REMAINDER_OK = re.compile(
 _ATTRIB_TAIL = re.compile(r"(?:测算|估算|统计|分析|披露|挖出|整理|盘点|实测)$")
 
 
-def _check_bracket_signature(lines):
+def _check_bracket_signature(lines: list[str]) -> None:
     """5.11) 括号署名（ERR）：括号里写谁报道、谁测算、谁实测，一律不写。
 
     H15 判据不变，此处只补形态：来源主体的形态不止「某社 / 某网站 / 某公众号」，
@@ -1208,7 +1209,7 @@ _YEAR_IN = re.compile(r"20\d{2}\s*年")
 _SENT_SPLIT = re.compile(r"[。；;！!？?\n]")
 
 
-def _check_relative_time(lines):
+def _check_relative_time(lines: list[str]) -> None:
     """5.12) 时效快照（ERR）：把某月状态写成常态的句子必须带绝对时点。
 
     卡片会被反复读到几年后。写「当前版本拒绝生成漏洞利用代码」，读者无从知道这是发布当月的
@@ -1245,7 +1246,7 @@ def _check_relative_time(lines):
                      f"补「截至 20XX 年 X 月」，覆写本卡时逐条核对它是否已经发生（H32）")
 
 
-def _check_template_echo(content, lines):
+def _check_template_echo(content: str, lines: list[str]) -> None:
     """5.7) 模板前缀回显（ERR）：「结论先行」等 SKILL 条目名不得回显进正文。"""
     # 5.7) 模板前缀回显检测（ERR）
     # 「结论先行：」是 SKILL H14 的条目名（写给执行者的格式指令），被原样回显即成为卡片内容；
@@ -1275,7 +1276,7 @@ def _check_template_echo(content, lines):
                 f"结论直接写成正文第一句即可")
 
 
-def _check_concept_slice(lines):
+def _check_concept_slice(lines: list[str]) -> None:
     """5.8) 概念名切片限定（ERR/WARN）：概念名须标识对象本身；谓语动作只提示不阻断。"""
     # 5.8) 概念名不得带**切片限定**（H6b）
     # 签名（首行标签 + 第二行概念名）是幂等查重与闸门凭证的共同依据。
@@ -1300,7 +1301,7 @@ def _check_concept_slice(lines):
         _wrapped_title = re.fullmatch(
             r"《[^》]+》|「[^」]+」|“[^”]+”|\"[^\"]+\"", lines[cname_idx].strip())
 
-        def _strip_balanced_math(text):
+        def _strip_balanced_math(text: str) -> str:
             """去掉成对括号内的内容，只保留括号外的文字。
 
             数学概念名里的逗号常是记号的一部分：`(δ,R)-消失条件` 的逗号在圆括号内，
@@ -1349,7 +1350,7 @@ def _check_concept_slice(lines):
                      f"动作移入正文；是术语则按 H13 不得为过检改写，不改。")
 
 
-def _check_concept_roundup(lines):
+def _check_concept_roundup(lines: list[str]) -> None:
     """5.9) 概念名是清单 / 汇总口径（ERR）：一张卡只装一个对象（H7）。
 
     周报、速递、盘点这类材料的正文天然是多条目并列，整体写成一张卡就退化成清单：
@@ -1373,7 +1374,7 @@ def _check_concept_roundup(lines):
         f"概念名取其中某个对象的稳定指称")
 
 
-def _check_abstract_dep(lines):
+def _check_abstract_dep(lines: list[str]) -> None:
     """6) 预印本摘要依赖（WARN）：以摘要为唯一依据的措辞，提示回查是否漏抓正文。"""
     # 6) 预印本摘要依赖（WARN 提示，不阻塞写云）
     # 预印本卡须基于正文写作（SKILL 流程第 1 步「预印本正文优先」）：只抓 arXiv /abs/ 之类摘要页，
@@ -1394,7 +1395,7 @@ def _check_abstract_dep(lines):
                  f"若该句确为正文级陈述可忽略")
 
 
-def _check_deixis(lines):
+def _check_deixis(lines: list[str]) -> None:
     """7) 材料指示词（WARN）：本文 / 文中 / 作者指出 这类措辞让卡片脱离材料后无处可指。"""
     # 7) 材料指示词（WARN 提示，不阻塞写云）
     # 「本文主定理如下」「文中指出」「作者自陈的边界」这类措辞把「哪一篇 / 谁说的」当成信息，
@@ -1421,7 +1422,7 @@ def _check_deixis(lines):
                  f"若这里说的是文本对照关系（原文与译文）可忽略")
 
 
-def _check_bullet_label(lines):
+def _check_bullet_label(lines: list[str]) -> None:
     """8) 要点标签不含对象（WARN）：剥掉承接词后不剩对象的空标签提示。"""
     # 8) 要点标签不含对象（WARN 提示，不阻塞写云）——对应 H14「要点标签」。
     # 由来（实测）：一张卡为躲开 5.8) 的行内「来源：」提示，把标签从「手机上的来源」
@@ -1474,7 +1475,7 @@ def _check_bullet_label(lines):
                  f"「为什么消失」），而不是换一个同样空泛的词。用词不设禁用清单，写清是什么即可")
 
 
-def _check_case_detail(lines):
+def _check_case_detail(lines: list[str]) -> None:
     """9) 概念卡不搬个案情节、不排法规清单（H12a）。
 
     由来：案例、处分决定一类的材料，最省事的写法是整段搬进卡面——违纪行为逐条列、
@@ -1505,7 +1506,7 @@ def _check_case_detail(lines):
             f"个案情节一条都不搬")
 
 
-def check(content):
+def check(content: str | None) -> None:
     """单卡静态自检入口：只做编排——按编号顺序调用各项检查。
 
     顺序即报告顺序：各项直接向 ERR / WARN 追加，调用次序决定使用者看到的条目
@@ -1548,12 +1549,12 @@ def check(content):
     _check_case_detail(lines)             # 9) 概念卡不搬个案情节、不排法规清单（H12a）
 
 
-def _signature_of(content):
+def _signature_of(content: str) -> dict[str, str] | None:
     """签名（委托 memo_util.memo_signature，返回 dict，与 sop_gate 同源）。"""
     return memo_signature(content)
 
 
-def _no_gate_authorized(content):
+def _no_gate_authorized(content: str) -> bool:
     """凭证里是否带 sop_gate.py --allow-no-gate 的降级授权标记。
 
     授权与凭证同源（同签名、同正文指纹），因此不可被"另写一份凭证"绕过；
@@ -1575,7 +1576,7 @@ def _no_gate_authorized(content):
     return gate.get("body_hash") == body_hash(content)
 
 
-def check_gate(content):
+def check_gate(content: str) -> None:
     """流程闸门校验：凭证是否真的覆盖了②验证与④标签核对，且与当前卡一致。
 
     这是"漏做 SOP 步骤"事故（卡写对了但流程没走）的机械兜底——
@@ -1641,7 +1642,7 @@ def check_gate(content):
             "须重跑 scripts/sop_gate.py 再写云")
 
 
-def _content_from_json(obj):
+def _content_from_json(obj: object) -> str:
     """从 JSON 对象抽取 content，兼容 flomo_client 请求体与 JSON-RPC 信封。"""
     if not isinstance(obj, dict):
         return ""
@@ -1656,7 +1657,7 @@ def _content_from_json(obj):
     return ""
 
 
-def read_text(path):
+def read_text(path: str) -> str:
     """读文件；utf-8-sig 去 BOM。若是 JSON（以 { 开头）则尝试抽取 content。
 
     注意：validate 与 flomo_client.py 必须共用同一份请求体文件——flomo_client.py
@@ -1675,7 +1676,7 @@ def read_text(path):
     return raw
 
 
-def load_content(argv):
+def load_content(argv: list[str]) -> str:
     """从参数列表取卡片正文。
 
     兼容两种入参：`main()` 传的是已剥掉脚本名的参数（`["--file", p]`），
@@ -1700,7 +1701,7 @@ def load_content(argv):
     return read_text(arg)
 
 
-def main():
+def main() -> int:
     if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
         print(__doc__)
         return 2

@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""legacy_audit.py — 旧卡体检：把存量卡按当前细则扫一遍，列出待修清单。
+
+背景：新建与覆盖时 5.15/5.16 能拦下「以人名为题」「职务卡缺任职状态」，但存量卡
+早已写进云端，闸门只盯本轮草稿，看不见它们。补一次体检，让旧卡问题在流程里被
+扫出来，而不是等有人逐张翻。
+
+用法:
+  python scripts/legacy_audit.py --tag "时政/人事"
+  python scripts/legacy_audit.py --ids "id1,id2"
+
+判据不在这里新写：格式与内容项直接跑 validate_memo.check；干部题另判
+「概念名是人名」与「概念名带任职动作」，后者是事件名，不是对象名。
+退出码: 0 无待修 / 1 有待修项（当轮按 H22b 修卡）。
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+import validate_memo  # noqa: E402
+from cli_util import Opt, UsageError, cli_entry, force_utf8, parse_options  # noqa: E402
+from flomo_client import (  # noqa: E402
+    BATCH_GET_MAX,
+    FlomoClient,
+    FlomoError,
+    _result_memos,
+    load_token,
+)
+from memo_util import memo_signature  # noqa: E402
+
+_OPTS = [
+    Opt("--tag", "tag", default="", hint="按标签体检一簇存量卡"),
+    Opt("--ids", "ids_raw", default="", hint="；多个 id 请用逗号在一次里给全"),
+    Opt("--limit", "limit", "int", low=1, default=100),
+]
+
+# 任职动作词：概念名写成「某人任某职」「某职由某接任」，描述的是那一次人事动作，
+# 换一个时点就不成立（H6b 第 ④ 条），不是对象名。
+_APPOINT_RE = re.compile(r"任|当选|履新|接任|卸任|调任|出任")
+# 干部簇标签：音译名的「名·姓」形态只在这一簇里读成人名卡，避免误伤译名机构。
+_CADRE_TAGS = ("人事", "反腐", "统战", "干部")
+
+
+def _concept(content: str) -> str:
+    sig = memo_signature(content)
+    return (sig or {}).get("concept", "")
+
+
+def _chunks(items: list[str], size: int) -> list[list[str]]:
+    return [items[i:i + size] for i in range(0, len(items), size)]
+
+
+def _fetch_all(client: FlomoClient, ids: list[str]) -> dict[str, str]:
+    got: dict[str, str] = {}
+    for chunk in _chunks(ids, BATCH_GET_MAX):
+        res = client.tool("memo_batch_get", {"ids": chunk})
+        for m in _result_memos(res):
+            mid = str(m.get("id") or "")
+            if mid:
+                got[mid] = str(m.get("content") or "")
+    return got
+
+
+def audit_one(content: str) -> list[str]:
+    """单张卡的待修原因；空列表即干净。"""
+    reasons: list[str] = []
+    concept = _concept(content)
+    # validate_memo.check 只往模块级 ERR / WARN 追加、不返回值：先清空再取，避免上一张卡的判错串进本卡。
+    validate_memo.ERR.clear()
+    validate_memo.WARN.clear()
+    validate_memo.check(content)
+    errs = list(validate_memo.ERR)
+    validate_memo.ERR.clear()
+    validate_memo.WARN.clear()
+    for e in errs:
+        reasons.append(f"细则:{e}")
+    core = re.sub(r"[（(].*?[)）]", "", concept).strip()
+    if core and _APPOINT_RE.search(core):
+        reasons.append("事件名: 概念名带任职动作，应换成职务名")
+    cadre = any(t in content.splitlines()[0] for t in _CADRE_TAGS)
+    if core and cadre and "·" in core:
+        reasons.append("人名题: 概念名是音译姓名，应换成职务名")
+    if core and re.fullmatch(r"[\u4e00-\u9fff·]{2,6}", core) and \
+            core[0] in validate_memo.COMMON_SURNAMES and \
+            not any(t in core for t in validate_memo.ROLE_OR_ORG_TOKENS):
+        reasons.append("人名题: 概念名是姓名，应换成职务名")
+    return reasons
+
+
+def main(argv: list[str] | None = None, client=None) -> int:
+    force_utf8()
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or args[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    ns, _pos = parse_options(args, _OPTS)
+    tag = ns["tag"]
+    ids_raw = ns["ids_raw"]
+    if not tag and not ids_raw:
+        raise UsageError("至少给 --tag 或 --ids 之一")
+
+    if client is None:
+        try:
+            token, _src = load_token()
+            client = FlomoClient(token)
+            client.init()
+        except FlomoError as exc:
+            print(f"[失败] 体检未能进行：{exc}", file=sys.stderr)
+            return 1
+
+    ids = [s.strip() for s in ids_raw.split(",") if s.strip()]
+    if tag:
+        res = client.tool("memo_search", {"keywords": tag, "limit": ns["limit"]})
+        for m in _result_memos(res):
+            mid = str(m.get("id") or "")
+            if mid and mid not in ids:
+                ids.append(mid)
+
+    full = _fetch_all(client, ids)
+    bad = 0
+    for mid in ids:
+        content = full.get(mid)
+        if content is None:
+            print(f"   {mid} | 取不到全文，跳过")
+            continue
+        reasons = audit_one(content)
+        if not reasons:
+            continue
+        bad += 1
+        print(f"   {mid} | {_concept(content)}")
+        for r in reasons:
+            print(f"      - {r}")
+    print(f"[批量] 体检 {len(ids)} 张，待修 {bad} 张")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(cli_entry(main, errors=(FlomoError,), prefix="[失败] 体检未能进行：", usage_code=1))

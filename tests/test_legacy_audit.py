@@ -1,0 +1,48 @@
+"""legacy_audit.audit_one：存量卡体检的三类判据。
+
+判据本身不在这里新写——格式与内容项来自 validate_memo，干部题的两条（事件名、
+人名题）与新建时的 5.15 同源。这层只验证它们能被稳定地组合出来。
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+import legacy_audit
+
+COVERS = ("legacy_audit",)
+
+
+CASES = [
+    ("职务卡干净", "#时政/人事\n福建省委书记\n\n福建省委书记是主要负责人。\n\n"
+                    "要点：\n- 历任人员：甲在任\n", []),
+    ("事件名待修", "#时政/人事\n赵龙任福建省委书记\n\n要点：\n- 甲：乙\n",
+     ["事件名: 概念名带任职动作，应换成职务名"]),
+    ("中文人名待修", "#时政/人事\n李耀楠\n\n要点：\n- 甲：乙\n",
+     ["人名题: 概念名是姓名，应换成职务名"]),
+    ("音译人名待修", "#时政/人事\n斯科特·贝森特\n\n要点：\n- 甲：乙\n",
+     ["人名题: 概念名是音译姓名，应换成职务名"]),
+    ("机构名不误判", "#商业/企业\n斯科特·贝森特\n\n要点：\n- 甲：乙\n", []),
+]
+
+
+def run_case(name, content, want):
+    """want 是**必须出现**的判据片段；细则项另由 validate_memo 自带用例守，此处不做全等。"""
+    got = legacy_audit.audit_one(content)
+    miss = [w for w in want if not any(w in g for g in got)]
+    if not miss:
+        print(f"PASS  {name}: {got}")
+        return True
+    print(f"FAIL  {name}: 得到 {got}，缺 {miss}")
+    return False
+
+
+def main() -> int:
+    ok = all(run_case(*c) for c in CASES)
+    print("[批量] 全部通过" if ok else "[批量] 存在失败用例")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -110,6 +110,7 @@ flomo-note/
 | `tag_index.py` | 标签按顶层现采的唯一实现：`tag_tree` 封顶 1000 条而全库已过千，判定路改为逐顶层 `prefix` 取（每簇完整返回），`prefix` 区分大小写、`tag_search` 不敏感故取空时复核写法。`tagcheck` / `sop_gate` / `scan_truncated` 共用 |
 | `tagcheck.py` | 标签树现采 + 存在性 / 严格两级 / 同顶层兄弟二级 / 只差空白·全半角·大小写的近义名（判据同写前闸门；按顶层取，簇自身取不全即非 0 退出） |
 | `mcp_contract.py` | 核对 `flomo_client.FLOMO_MCP_TOOLS` 与云端 `tools/list` 是否一致：工具集合、每个工具的参数名、必填项三样逐项比，有漂移非 0 退出。抄本是给外部审计看的事实来源，服务端加参数/去工具时它不会自己变（`additionalProperties: false` 下照旧抄本传参会被拒），改完抄本就跑它 |
+| `legacy_audit.py` | 旧卡体检（第 10 步）：按标签簇或点名 id 取全文，跑当前细则与「事件名 / 人名题」两条干部判据，列出待修存量卡；有待修非 0 退出，据此当轮修卡（H22b） |
 | `dedup.py` | 查重执行器：每个关键词单独调一次、id 去重后分批取全文；`--id` 走复盘路、`--ids` 点名读全文 |
 | `postcheck_util.py` | 复盘凭证（第 10 步）：`dedup.py --id` 成功结束时落一条，`exit_confirm.py` 关账时逐张核对本轮 `--published`，缺凭证即拦；凭证 24 小时过期，坏文件不冒充已跑 |
 | `sop_gate.py` | 流程闸门：代跑标签核对 / 查重两路 / 复盘三路，校验验证留痕，全过后落带正文指纹的凭证 |
