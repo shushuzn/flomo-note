@@ -52,6 +52,19 @@ def _concept(content: str) -> str:
     return (sig or {}).get("concept", "")
 
 
+def _plain(content: str) -> str:
+    """把回包里的 `<br>` 换回换行。
+
+    memo_search 的正文用 `<br>` 分隔行，memo_batch_get 用换行；同一张卡两路读回
+    形态不同，不归一化会把每张卡都判成「标签行含非法字符 <>」。
+    """
+    # 紧贴换行的 `<br>` 先摘掉再换行，否则「标签行<br>\n」会变成两行空行、被误判成
+    # 「标签段后多空行」。云端存储的形态就是标签行末尾挂一个 `<br>`。
+    content = re.sub(r"<br\s*/?>\n", "\n", content)
+    content = re.sub(r"\n<br\s*/?>", "\n", content)
+    return re.sub(r"<br\s*/?>", "\n", content)
+
+
 def _chunks(items: list[str], size: int) -> list[list[str]]:
     return [items[i:i + size] for i in range(0, len(items), size)]
 
@@ -63,12 +76,20 @@ def _fetch_all(client: FlomoClient, ids: list[str]) -> dict[str, str]:
         for m in _result_memos(res):
             mid = str(m.get("id") or "")
             if mid:
-                got[mid] = str(m.get("content") or "")
+                got[mid] = _plain(str(m.get("content") or ""))
     return got
+
+
+def _has_tag(memo: dict, tag: str) -> bool:
+    """卡上是否真的挂着这个标签（精确匹配，不做前缀包含）。"""
+    raw = memo.get("tags") or []
+    tags = raw if isinstance(raw, list) else list(str(raw).split(","))
+    return tag in [str(t).strip().lstrip("#") for t in tags]
 
 
 def audit_one(content: str) -> list[str]:
     """单张卡的待修原因；空列表即干净。"""
+    content = _plain(content)
     reasons: list[str] = []
     concept = _concept(content)
     # validate_memo.check 只往模块级 ERR / WARN 追加、不返回值：先清空再取，避免上一张卡的判错串进本卡。
@@ -116,10 +137,12 @@ def main(argv: list[str] | None = None, client=None) -> int:
 
     ids = [s.strip() for s in ids_raw.split(",") if s.strip()]
     if tag:
-        res = client.tool("memo_search", {"keywords": tag, "limit": ns["limit"]})
+        res = client.tool("memo_search", {"tag": tag, "limit": ns["limit"]})
         for m in _result_memos(res):
             mid = str(m.get("id") or "")
-            if mid and mid not in ids:
+            # memo_search 的 tag 是**前缀**匹配：查「时政/人事」会连带「时政/反腐」的卡。
+            # 按卡上的 tags 精确过滤，否则体检清单混入别簇，修出来的也是别簇的卡。
+            if mid and mid not in ids and _has_tag(m, tag):
                 ids.append(mid)
 
     full = _fetch_all(client, ids)
