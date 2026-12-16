@@ -73,6 +73,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import difflib
 import hashlib
 import json
@@ -894,6 +895,21 @@ def _precheck_target(run, memo_id: str, body: str, allow_rename: bool,
     return 0
 
 
+def _invalidate_read_caches() -> None:
+    """写云成功后清掉整簇扫描与全文两层缓存。
+
+    TTL 拉到两小时之后，缓存里不会有这一轮刚写的卡：下一轮闸门若命中旧缓存，
+    同簇里刚建的那张会被当成不存在，一次重复建卡就是这么被放过的。清盘放在
+    写成功这一刻，长 TTL 只省「没写卡的那些读」。
+    """
+    try:
+        import sop_gate
+    except Exception:  # noqa: BLE001 —— 清缓存是辅助动作，导入失败不该影响写云结论
+        return
+    with contextlib.suppress(Exception):
+        sop_gate.invalidate_read_caches()
+
+
 def _record_last_id(memo_id: str) -> None:
     """把刚写成功的 id 落盘，供后续 verify_card / dedup 用 `--id -` 读。"""
     try:
@@ -928,6 +944,7 @@ def _create_card(run, body: str, prefix: str = "") -> tuple[int, str, bool]:
     if m:
         print(f"[成功] id={m.group(1)}（{elapsed:.1f}s）")
         _record_last_id(m.group(1))
+        _invalidate_read_caches()
         return 0, m.group(1), False
     # 幂等复用分支：stdout 是 {"idempotent": true, "reused_id": "..."}
     data = _cloud_json(out)
@@ -936,6 +953,7 @@ def _create_card(run, body: str, prefix: str = "") -> tuple[int, str, bool]:
     if memo_id:
         print(f"[幂等] 云端已有同签名卡，复用 id={memo_id}（未新建）")
         _record_last_id(memo_id)
+        _invalidate_read_caches()
         return 0, memo_id, reused
     print("[失败] 回包里既无成功 id 也无幂等复用 id——按失败处理，禁止重发",
           file=sys.stderr)
@@ -961,6 +979,7 @@ def _update_card(run, memo_id: str, body: str, prefix: str = "") -> tuple[int, s
               "别人刚改的东西）", file=sys.stderr)
         return 4, "", False
     print(f"[成功] 已覆盖更新 id={memo_id}（{elapsed:.1f}s）")
+    _invalidate_read_caches()
     _record_last_id(memo_id)
     return 0, memo_id, False
 

@@ -675,6 +675,52 @@ def _memo(mid, concept, tagline="#AI/公司", day=_DAY_NEW):
             "content": f"{tagline}\n{concept}\n\n正文"}
 
 
+def run_cache_invalidate_cases():
+    """读缓存两小时有效，但写云 / 改标签后必须当场清空。
+
+    长 TTL 的正确性不能交给时间：整簇扫描若留着写卡之前的快照，同簇刚建的那张卡
+    会被当成不存在，重复建卡就是这么被放过的；标签名缓存留着，改过名的簇会被
+    报成「不存在，须新建此二级」。故缓存寿命拉长之后，清盘点必须有用例钉住。
+    """
+    import sys
+    sys.path.insert(0, str(SCRIPT_DIR))
+    import tag_index
+    SG = GATE
+
+    check("整簇扫描缓存 TTL 为两小时", SG._SWEEP_TTL == 7200, SG._SWEEP_TTL)
+    check("全文缓存 TTL 为两小时", SG._FULLTEXT_TTL == 7200, SG._FULLTEXT_TTL)
+    check("标签树缓存 TTL 为两小时", tag_index._CACHE_TTL == 7200, tag_index._CACHE_TTL)
+    check("标签名缓存 TTL 为两小时",
+          tag_index._SEARCH_CACHE_TTL == 7200, tag_index._SEARCH_CACHE_TTL)
+
+    tmp = Path(tempfile.mkdtemp())
+    sweep = tmp / "sweep.json"
+    full = tmp / "full.json"
+    sweep.write_text("{}", encoding="utf-8")
+    full.write_text("{}", encoding="utf-8")
+    saved = (SG._SWEEP_CACHE_PATH, SG._FULLTEXT_CACHE)
+    SG._SWEEP_CACHE_PATH, SG._FULLTEXT_CACHE = sweep, full
+    try:
+        SG.invalidate_read_caches()
+        check("写云后清整簇与全文缓存", not sweep.exists() and not full.exists())
+    finally:
+        SG._SWEEP_CACHE_PATH, SG._FULLTEXT_CACHE = saved
+
+    t1 = tmp / "tagtree.json"
+    t2 = tmp / "tagsearch.json"
+    t1.write_text("{}", encoding="utf-8")
+    t2.write_text("{}", encoding="utf-8")
+    saved2 = (tag_index._CACHE_PATH, tag_index._SEARCH_CACHE_PATH)
+    tag_index._CACHE_PATH, tag_index._SEARCH_CACHE_PATH = t1, t2
+    tag_index._SEARCH_MEM[(("x", 5))] = ["a"]
+    try:
+        tag_index.invalidate_caches()
+        check("改标签后清标签树与标签名缓存",
+              not t1.exists() and not t2.exists() and not tag_index._SEARCH_MEM)
+    finally:
+        tag_index._CACHE_PATH, tag_index._SEARCH_CACHE_PATH = saved2
+
+
 def run_dedup_concept_sweep_cases():
     """事故回归（重复建卡）：同名卡不在关键词检索前 N 条时也必须判重复。
 
@@ -1250,6 +1296,7 @@ if __name__ == "__main__":
     run_dedup_concept_sweep_cases()
     run_tag_check_cases()
     run_semantic_neighbor_cases()
+    run_cache_invalidate_cases()
     run_review_net_cases()
     run_usage_consistency_cases()
     run_concept_relation_cases()

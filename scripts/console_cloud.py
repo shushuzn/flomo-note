@@ -61,6 +61,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import subprocess
@@ -856,6 +857,11 @@ class CloudReader:
         if granted:
             args["max_memos"] = granted
         sc = _structured(self.call("tag_rename", args, write=True))
+        # 标签缓存两小时有效，改名后必须当场清：不清则接下来半天里，已有的簇会被
+        # 报成「不存在，须新建此二级」，比等到 TTL 过期更糟。
+        with contextlib.suppress(Exception):
+            import tag_index
+            tag_index.invalidate_caches()
         return _rename_verdict(old_tag, new_tag, granted, sc)
 
     # ---- 能力清单 ------------------------------------------------------- #

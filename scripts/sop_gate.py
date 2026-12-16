@@ -82,6 +82,7 @@
 退出码：0 = 闸门全过并已出凭证；1 = 有阻塞项未过（凭证不出）。
 """
 import argparse
+import contextlib
 import difflib
 import json
 import os
@@ -371,7 +372,7 @@ def _check_term_landed(item, body, blockers):
 
 
 _FULLTEXT_CACHE = Path(__file__).resolve().parent.parent / ".workbuddy" / "fulltext_cache.json"
-_FULLTEXT_TTL = 600  # 秒。十分钟内同一张卡的全文视为未变，够覆盖一轮改稿重跑
+_FULLTEXT_TTL = 7200  # 两小时：同一张卡的全文视为未变；写云成功时由 publish 清一次
 
 
 def _fetch_memos(client, ids):
@@ -631,8 +632,20 @@ def _is_same_concept_twin_name(concept, other):
 
 
 _SWEEP_CACHE_PATH = PROJECT_ROOT / ".workbuddy" / "sweep_cache.json"
-_SWEEP_TTL = 600
+_SWEEP_TTL = 7200  # 两小时；写云成功后由 publish 清空，长 TTL 才不会漏看刚建的卡
 _SWEEP_KEEP_FIELDS = ("id", "content", "content_truncated", "word_count", "created_at")
+
+
+def invalidate_read_caches() -> None:
+    """清掉整簇扫描与全文两层缓存（写云成功后调用）。
+
+    TTL 拉到两小时之后，缓存里不会有本轮刚写的那张卡：下一轮闸门若命中缓存，
+    会把同簇里刚建的卡当成不存在，一次重复建卡就是这么被放过的。故写云成功这一刻
+    就清盘，长 TTL 只省「没写卡的那些读」。
+    """
+    for path in (_SWEEP_CACHE_PATH, _FULLTEXT_CACHE):
+        with contextlib.suppress(OSError):
+            path.unlink()
 
 
 def _sweep_key(params, max_pages):

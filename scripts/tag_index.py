@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import sys
@@ -71,16 +72,29 @@ class TopSlice:
 # 天天变：同一轮里十张卡、同一张卡改稿重跑，都会重复采同一批顶层。故按顶层落盘
 # 缓存（默认 10 分钟），命中即不再联网；TTL 到点自然重采，不做主动失效。
 _CACHE_PATH = Path(__file__).resolve().parent.parent / ".workbuddy" / "tagtree_cache.json"
-_CACHE_TTL = 1800
+_CACHE_TTL = 7200  # 两小时：标签簇几乎不天天变，改标签时由 `invalidate_caches` 当场清空
 
 # `tag_search` 的单次代价实测 3–6 秒（比文档注释里的 1–2 秒高一个档），而同一轮里
 # 多张卡、同一张卡改稿重跑、闸门与查重两段都会按同样的词查同一批簇名。故再加一层
-# 关键词级缓存：先内存（同进程内多卡共享），再落盘（TTL 180 秒，跨命令）。
-# TTL 取短是刻意的：新二级刚建完还在等异步生效，长缓存会把「刚建的簇」报成不存在。
+# 关键词级缓存：先内存（同进程内多卡共享），再落盘（两小时，跨命令）。
+# 缓存变长之后，「刚建/刚改名的簇查不到」靠不靠 TTL 兜是站不住的：`tag_rename`
+# 成功后由 `invalidate_caches()` 当场清空两层缓存，正确性不交给时间。
 _SEARCH_CACHE_PATH = (Path(__file__).resolve().parent.parent
                       / ".workbuddy" / "tag_search_cache.json")
-_SEARCH_CACHE_TTL = 180
+_SEARCH_CACHE_TTL = 7200
 _SEARCH_MEM: dict[tuple[str, int], list[str]] = {}
+
+
+def invalidate_caches() -> None:
+    """清掉标签树与标签名两层缓存（`tag_rename` 成功后调用）。
+
+    TTL 两小时，靠「等它过期」让新建/改名的簇可见是错的：这中间每一张卡都会把
+    已存在的簇报成不存在（进而判成「须新建此二级」）。故改标签这一刻直接清盘。
+    """
+    _SEARCH_MEM.clear()
+    for path in (_CACHE_PATH, _SEARCH_CACHE_PATH):
+        with contextlib.suppress(OSError):
+            path.unlink()
 
 
 def _cache_read(top: str):

@@ -65,7 +65,7 @@ ENDPOINT = "https://flomoapp.com/mcp"
 # 探不通（会话过期/服务端换了实例）再走完整 initialize。
 _SESSION_CACHE_PATH = (Path(__file__).resolve().parent.parent
                        / ".workbuddy" / "mcp_session.json")
-_SESSION_TTL = 1800
+_SESSION_TTL = 7200
 
 
 def _load_session() -> str:
