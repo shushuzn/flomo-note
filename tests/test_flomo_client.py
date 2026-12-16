@@ -951,6 +951,58 @@ def run_read_retry_cases():
         FC.time.sleep = saved
 
 
+def run_init_retry_cases():
+    """握手（initialize）遇 5xx 也退避重发：抖动不该让整轮闸门作废重跑。
+
+    事实依据：`client.init()` 一次 503 就让整条命令以「服务端拒绝」结束，而重跑一遍
+    闸门要十几秒；握手是只读、可重复的协议方法，与读工具同一策。
+    """
+    class Boom:
+        def __init__(self, fails, status=503):
+            self.fails = fails
+            self.status = status
+            self.calls = 0
+
+        def post(self, payload, with_session=True, idempotent=True):
+            self.calls += 1
+            if self.calls <= self.fails:
+                raise FC.ServerRefusal(f"服务端拒绝本次调用（HTTP {self.status}）",
+                                       status=self.status, body="reset")
+            return {"ok": True}
+
+    saved = FC.time.sleep
+    FC.time.sleep = lambda s: None
+    try:
+        c = object.__new__(FC.FlomoClient)
+        engine = Boom(2)
+        c._post = engine.post
+        FC.FlomoClient.init(c)
+        # init 含两次握手：initialize（重发 3 次）+ notifications/initialized（1 次）
+        RESULTS.append(("握手·503 两次后成功", engine.calls == 4))
+
+        c2 = object.__new__(FC.FlomoClient)
+        e2 = Boom(3)
+        c2._post = e2.post
+        raised = False
+        try:
+            FC.FlomoClient.init(c2)
+        except FC.FlomoError:
+            raised = True
+        RESULTS.append(("握手·三次全 503 仍抛错", raised and e2.calls == 3))
+
+        c3 = object.__new__(FC.FlomoClient)
+        e3 = Boom(9, status=429)
+        c3._post = e3.post
+        raised = False
+        try:
+            FC.FlomoClient.init(c3)
+        except FC.ServerRefusal as exc:
+            raised = getattr(exc, "status", 0) == 429
+        RESULTS.append(("握手·429 不重发", raised and e3.calls == 1))
+    finally:
+        FC.time.sleep = saved
+
+
 def run_refusal_cases():
     """服务端拒绝（HTTP 4xx/5xx，含 429）：报原文、不重试、不换关键词继续打。
 
@@ -1012,6 +1064,7 @@ if __name__ == "__main__":
     run_refusal_cases()
     run_rate_limit_cases()
     run_read_retry_cases()
+    run_init_retry_cases()
     print("---")
     print("全部通过" if all(RESULTS) else "存在失败用例")
     sys.exit(0 if all(RESULTS) else 1)

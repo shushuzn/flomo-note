@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -142,10 +143,21 @@ def fetch_full(client: FlomoClient, ids: list[str], max_full: int) -> None:
             f"{', '.join(skipped)}"
         )
         print("   [提示] 要点名读其中几张：--ids ID1,ID2（显式点名的不受此上限约束）")
-    for i in range(0, len(target), BATCH_LIMIT):
-        chunk = target[i:i + BATCH_LIMIT]
+    # 多批并发取，打印仍按批序——输出与串行时逐字一致，只是不必等完一批再发下一批。
+    # 复盘路常见 10 张近邻卡（2 批），串行两批要 6 秒上下；读没有副作用，并发上限由
+    # flomo_client 的 4 次/秒共享时间表挡着，不会把自己撞成 429。
+    chunks = [target[i:i + BATCH_LIMIT] for i in range(0, len(target), BATCH_LIMIT)]
+
+    def one(chunk: list[str]) -> tuple[list[str], list[dict]]:
         res = client.tool("memo_batch_get", {"ids": chunk})
-        memos = _result_memos(res)
+        return chunk, _result_memos(res)
+
+    if len(chunks) > 1:
+        with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as pool:
+            batches = list(pool.map(one, chunks))
+    else:
+        batches = [one(chunks[0])] if chunks else []
+    for chunk, memos in batches:
         got = {m.get("id") for m in memos}
         for mid in chunk:
             if mid not in got:

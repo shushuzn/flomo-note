@@ -460,19 +460,27 @@ class FlomoClient:
         return None
 
     def init(self) -> None:
-        self._post(
-            {
-                "jsonrpc": "2.0",
-                "id": next(_IDS),
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2025-03-26",
-                    "capabilities": {},
-                    "clientInfo": {"name": "flake-client", "version": "1.0"},
-                },
+        # 握手也会被上游抖动打回 503：实测闸门跑到一半报「服务端拒绝本次调用」，
+        # 整轮作废重跑，代价是整个闸门。initialize 是只读、可重复的协议方法，
+        # 故与读工具同策：只对 5xx 退避重发（1.5 秒、3 秒），429 与其他状态码照旧直报。
+        payload = {
+            "jsonrpc": "2.0",
+            "id": next(_IDS),
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "flake-client", "version": "1.0"},
             },
-            with_session=False,
-        )
+        }
+        for attempt in range(3):
+            try:
+                self._post(payload, with_session=False, idempotent=True)
+                break
+            except ServerRefusal as exc:
+                if getattr(exc, "status", 0) not in (500, 502, 503, 504) or attempt == 2:
+                    raise
+                time.sleep(1.5 * (attempt + 1))
         self._post(
             {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
             with_session=True,

@@ -1097,7 +1097,7 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
 
 
 
-def _check_review(client, sig, blockers, notes, anchor_id=None):
+def _check_review(client, sig, blockers, notes, anchor_id=None, keyword_hits=None):
     """⑧ 复盘三路现查：memo_search + tag_tree 已在查重做过，此处补 memo_recommended。
 
     服务端 `memo_recommended` 的 `id` 为**必填**（传别的键会报 unexpected
@@ -1119,6 +1119,16 @@ def _check_review(client, sig, blockers, notes, anchor_id=None):
     tried = []
     if not anchor:
         for kw in kws:
+            # 查重那一路刚用同一个词查过（关键词由同一个 `keywords_of_concept` 派生），
+            # 直接把命中首条拿来做锚：再打一次检索只有延迟上的代价，结论一模一样。
+            reused = (keyword_hits or {}).get(kw)
+            if reused is not None:
+                tried.append(f"关键词「{kw}」{len(reused)} 条（复用查重）")
+                if reused:
+                    anchor = reused[0].get("id")
+                    anchor_src = f"关键词「{kw}」命中首条（复用查重）"
+                    break
+                continue
             res = client.tool("memo_search", {"keywords": kw, "limit": 1})
             memos = _result_memos(res)
             tried.append(f"关键词「{kw}」{len(memos)} 条")
@@ -1441,7 +1451,8 @@ def main():
                          allow_near=args.allow_near_concept, body=content,
                          allow_attr=args.allow_attr_card)  # ⑤
     _stage("查重")
-    review = _check_review(client, sig, blockers, notes, args.anchor_id)  # ⑧
+    review = _check_review(client, sig, blockers, notes, args.anchor_id,
+                           keyword_hits=(dedup or {}).get("keyword_hits"))  # ⑧
     _stage("复盘")
 
     notes.append(
