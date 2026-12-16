@@ -111,7 +111,7 @@ from memo_util import (
     tag_leaves,
 )
 from scan_concept_duplication import normalize as strip_slice_name
-from tag_index import collect, leaf_names_of, tops_of
+from tag_index import collect_wanted
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent
@@ -783,6 +783,21 @@ def _concept_relation(cur, other):
     return ""
 
 
+
+_DEDUP_T = {"t": None}
+
+
+def _dmark(label):
+    """查重分阶段计时（GATE_TIMING=1 才打印）：用来定位「这一步到底慢在哪」。"""
+    if not os.environ.get("GATE_TIMING"):
+        return
+    now = time.time()
+    if _DEDUP_T["t"] is None:
+        _DEDUP_T["t"] = now - 0.0
+    print(f"[timing] 查重·{label}: {now - _DEDUP_T['t']:.1f}s", file=sys.stderr, flush=True)
+    _DEDUP_T["t"] = now
+
+
 def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
                  allow_near="", body="", allow_attr=""):
     """⑤ 查重三路并查：概念名整簇扫描（判定路）+ memo_search 关键词 + tag_tree 标签路。
@@ -815,6 +830,7 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
             if m.get("id"):
                 keyword_memos[m["id"]] = m
         notes.append(f"查重·关键词「{kw}」命中 {len(memos)} 条")
+    _dmark("关键词检索")
     # 第二路：tag_tree 列同主标签细分
     truncated = False
     if tree is None:
@@ -857,6 +873,7 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
         else:
             absent = "（该标签不在树中，本卡将新建簇）"
         notes.append(f"查重·标签路「{target}」近邻 {hit} 个簇{absent}")
+    _dmark("标签路")
     # 命中>0 自动取全文打印：不看全文就过不了闸门
     all_hit_ids = list(keyword_memos)
     if all_hit_ids:
@@ -878,6 +895,7 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
             print(f"\n── {m.get('id')} | {concept_line}")
             print(content[:300])
         print("═══ 命中卡全文结束 ═══\n")
+    _dmark("命中全文打印")
 
     # 更新场景：概念名没改时，本卡自己就在候选里，同名判定无从谈起（跳过扫描，
     # 省下一批整簇翻页）；确属改名的更新仍要扫——新名字撞上别的卡同样是重复。
@@ -917,27 +935,33 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
                  }
     if enforce:
         candidates = dict(keyword_memos)
-        for cluster in dict.fromkeys(near):
-            memos, truncated = _sweep_memos(client, {"tag": cluster})
-            sweep_rec["tag_clusters"].append(
-                f"{cluster}({len(memos)}{'·截断' if truncated else ''})")
+        # 整簇翻页几次彼此独立（每个簇自己的日期游标），串行时 4 个批就是 30 秒以上；
+        # 并发取，路数取 3 与服务端同刻额度一致。截断与命中数仍逐批记录，不因并发丢账。
+        jobs = [("tag", c, SWEEP_MAX_PAGES) for c in dict.fromkeys(near)]
+        jobs += [("keywords", q, 3)
+                 for q in dict.fromkeys([concept, normalize_concept(concept)])
+                 if q and len(q) >= 2]
+        if len(jobs) == 1:
+            swept = [(jobs[0], _sweep_memos(client, {jobs[0][0]: jobs[0][1]},
+                                           max_pages=jobs[0][2]))]
+        elif jobs:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                results = pool.map(
+                    lambda j: _sweep_memos(client, {j[0]: j[1]}, max_pages=j[2]), jobs)
+                swept = list(zip(jobs, results, strict=True))
+        else:
+            swept = []
+        for (kind, key, _pages), (memos, truncated) in swept:
+            label = f"{'标签簇' if kind == 'tag' else '关键词'} {key}"
+            bucket = "tag_clusters" if kind == "tag" else "queries"
+            sweep_rec[bucket].append(f"{key}({len(memos)}{'·截断' if truncated else ''})")
             if truncated:
-                sweep_rec["truncated"].append(f"标签簇 {cluster}")
-            for m in memos:
-                candidates.setdefault(m["id"], m)
-        # 概念名本身也翻页查一遍：标签换到完全无关的簇时，整簇扫描扫不到，
-        # 关键词检索是唯一可能命中的一路（同样翻页，不吃单页 50 条的上限）。
-        for q in dict.fromkeys([concept, normalize_concept(concept)]):
-            if not q or len(q) < 2:
-                continue
-            memos, truncated = _sweep_memos(client, {"keywords": q}, max_pages=3)
-            sweep_rec["queries"].append(
-                f"{q}({len(memos)}{'·截断' if truncated else ''})")
-            if truncated:
-                sweep_rec["truncated"].append(f"关键词 {q}")
+                sweep_rec["truncated"].append(label)
             for m in memos:
                 candidates.setdefault(m["id"], m)
         sweep_rec["scanned"] = len(candidates)
+        _dmark("整簇扫描")
         # H1 的机械落点：检索与整簇翻页给回来的 `content` 是截断快照（带
         # `content_truncated`）。拿它算字数、看正文，等于「没读全文却以为核过了」——
         # 判断并卡、覆盖还是新建，全靠这一段。故凡截断的一律先 memo_batch_get 取全，
@@ -989,6 +1013,7 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
                 notes.append(f"查重·{len(trunc_ids) - got} 张候选仍只有截断快照："
                              "其字数与正文不得作为判定依据（H1）")
 
+        _dmark("取全文判定")
         for mid, m in candidates.items():
             if mid == anchor_id:
                 continue
@@ -1401,11 +1426,11 @@ def main():
     # 仍只采一次：④ 存在性核对与 ⑤ 标签路查重用同一份，各采一次会让两段结论互相矛盾。
     wanted = [f"{top}/{leaf}" for top, leaf in tag_leaves(sig["tagline"])] or \
         re.findall(r"#([^\s#]+)", sig["tagline"])
-    index = collect(client, tops_of(wanted), leaf_names_of(wanted))
+    index = collect_wanted(client, wanted)
     tree = index.names()
     notes.append(
-        f"标签树·按顶层现采 {len(index.slices)} 个（{'、'.join(index.slices) or '—'}）、"
-        f"{len(tree)} 个标签"
+        f"标签树·按簇现查 {len(wanted)} 个（{'、'.join(wanted) or '—'}），"
+        f"取回 {len(tree)} 个标签、覆盖 {len(index.slices)} 个范围"
     )
     for problem in index.problems():
         notes.append(f"标签树·{problem}")

@@ -31,6 +31,7 @@ def _load(name, filename):
 
 
 GATE = _load("sop_gate", "sop_gate.py")
+_TI = _load("tag_index", "tag_index.py")
 VM = _load("validate_memo", "validate_memo.py")
 
 BODY = (
@@ -1176,6 +1177,41 @@ def run_fetch_memos_cases():
     RESULTS.append(("单张也取不到时跳过不炸", sorted(got2) == ["a"]))
 
 
+def run_leaf_index_cases():
+    """按簇现查：簇已存在时不许再拉整顶层（一轮 2–3 个顶层就是半分钟）。
+
+    事实依据：`tag_tree(prefix=…)` 单顶层 8–39 秒；判定只需要「本卡这几个簇在不在」，
+    `tag_search` 单次 1–2 秒就够。只有簇不存在、要给「最相近的既有二级」提示时才查顶层。
+    """
+    class Fake:
+        def __init__(self):
+            self.calls = []
+
+        def tool(self, name, arguments=None):
+            self.calls.append((name, arguments or {}))
+            if name == "tag_search":
+                kw = (arguments or {}).get("keywords")
+                if kw in ("AI/大模型", "AI"):
+                    return {"structuredContent": {"tags": [
+                        {"name": "AI/大模型"}, {"name": "AI/大模型/评测"}]}}
+                return {"structuredContent": {"tags": []}}
+            return {"structuredContent": {"tags": ["AI/大模型"], "total": 1}}
+
+    f = Fake()
+    idx = _TI.collect_wanted(f, ["AI/大模型"])
+    names = idx.names()
+    RESULTS.append(("簇已存在：取到该簇与子簇",
+                    "AI/大模型" in names and "AI/大模型/评测" in names))
+    RESULTS.append(("簇已存在：不拉整顶层",
+                    all(n != "tag_tree" for n, _a in f.calls)))
+
+    g = Fake()
+    idx2 = _TI.collect_wanted(g, ["AI/新簇名"])
+    RESULTS.append(("簇不存在：仍给顶层相近名", "AI/大模型" in idx2.names()))
+    RESULTS.append(("簇不存在：也只查一次顶层（不拉全树）",
+                    all(n != "tag_tree" for n, _a in g.calls)))
+
+
 def run_cache_cases():
     """翻页缓存与「假客户端不缓存」两条边界。
 
@@ -1219,6 +1255,7 @@ if __name__ == "__main__":
     run_concept_relation_cases()
     run_fetch_memos_cases()
     run_cache_cases()
+    run_leaf_index_cases()
     print("---")
     print("全部通过" if all(RESULTS) else "存在失败用例")
     sys.exit(0 if all(RESULTS) else 1)

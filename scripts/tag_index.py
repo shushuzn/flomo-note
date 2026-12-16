@@ -71,7 +71,7 @@ class TopSlice:
 # 天天变：同一轮里十张卡、同一张卡改稿重跑，都会重复采同一批顶层。故按顶层落盘
 # 缓存（默认 10 分钟），命中即不再联网；TTL 到点自然重采，不做主动失效。
 _CACHE_PATH = Path(__file__).resolve().parent.parent / ".workbuddy" / "tagtree_cache.json"
-_CACHE_TTL = 600
+_CACHE_TTL = 1800
 
 
 def _cache_read(top: str):
@@ -185,6 +185,47 @@ class TagIndex:
         return out
 
 
+def collect_wanted(client, leaves: Sequence[str]) -> TagIndex:
+    """按「本卡要用的簇名」取标签，簇已存在时不拉整个顶层。
+
+    **为什么改这一层**：`tag_tree(prefix=…)` 一个顶层实测 12–39 秒（AI 117 条、
+    产业 80 条这类大簇），一张卡挂 2–3 个顶层就是半分钟以上，而单条命令只有 90 秒。
+    实际判定只需要知道「本卡那几个簇在不在、簇下有几个子簇」，用 `tag_search`（单次
+    1–2 秒、上限 50 条）按簇名现查就够。
+
+    需要整顶层的情形只有一种：**该簇不存在**时，要给「最相近的现有二级」提示。那时才
+    `fetch_top` 取该顶层，代价只落在真正新建簇的卡上，日常更新卡不再付。
+    """
+    idx = TagIndex()
+    for leaf in [x for x in dict.fromkeys(leaves) if x]:
+        hits = search_names(client, leaf)
+        if hits:
+            idx.slices[leaf] = TopSlice(
+                top=leaf, names=list(hits), total=len(hits),
+                truncated=len(hits) >= SEARCH_LIMIT,
+            )
+            for h in hits:
+                if h not in idx.extra:
+                    idx.extra.append(h)
+            continue
+        # 簇名搜不到 → 可能是整簇不存在，也可能是写法只差全角斜杠/大小写。
+        # 这一步先并进 extra，再按顶层取一次，给出同顶层的相近二级提示。
+        idx.extra.extend(x for x in search_names(client, leaf.split("/")[-1])
+                         if x not in idx.extra)
+        # 顶层快照同样用 `tag_search(top)` 取（上限 50，1–2 秒），不拉整棵树：
+        # 这里只要「顶层在不在 + 同顶层最相近的二级名」，50 条的下界够了；
+        # 拉全树只为这一句提示再付 8–12 秒不划算。
+        top = leaf.split("/")[0]
+        if top not in idx.slices:
+            hits = search_names(client, top)
+            idx.slices[top] = TopSlice(top=top, names=list(hits), total=len(hits),
+                                       truncated=len(hits) >= SEARCH_LIMIT)
+            for h in hits:
+                if h not in idx.extra:
+                    idx.extra.append(h)
+    return idx
+
+
 def collect(client, tops: list[str], leaf_names: Sequence[str] = ()) -> TagIndex:
     """按顶层取标签；`leaf_names` 给的二级名各做一次跨顶层同名补查。
 
@@ -201,14 +242,25 @@ def collect(client, tops: list[str], leaf_names: Sequence[str] = ()) -> TagIndex
     `Agent` 的补查才能看见库里的 `AI/Agent`，进而判出「只差写法」。
     """
     idx = TagIndex()
-    for top in tops:
-        if top and top not in idx.slices:
-            sl = fetch_top(client, top)
-            idx.slices[top] = sl
-            if not sl.names and not sl.error:
-                for hit in search_names(client, top):
-                    if hit not in idx.extra:
-                        idx.extra.append(hit)
+    wanted = [t for t in dict.fromkeys(tops) if t]
+    # 逐顶层串行时，一张卡挂 3 个顶层就是 3 × 9–14 秒；这几次读彼此独立，并发取即可。
+    # 只读、幂等，并发安全；路数取 3（服务端同刻额度见 flomo_client.wait_turn）。
+    slices: dict[str, TopSlice] = {}
+    if len(wanted) <= 1:
+        for top in wanted:
+            slices[top] = fetch_top(client, top)
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            for top, sl in zip(wanted, pool.map(lambda t: fetch_top(client, t), wanted), strict=True):
+                slices[top] = sl
+    for top in wanted:
+        sl = slices[top]
+        idx.slices[top] = sl
+        if not sl.names and not sl.error:
+            for hit in search_names(client, top):
+                if hit not in idx.extra:
+                    idx.extra.append(hit)
     for name in leaf_names:
         for hit in search_names(client, name):
             if hit not in idx.extra:
