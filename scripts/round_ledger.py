@@ -197,3 +197,62 @@ def peek_updates() -> list[str]:
 
 def clear_updates() -> None:
     updates_path().unlink(missing_ok=True)
+
+# ── 新建时间留痕（H39）──────────────────────────────────────────────────────
+# 「本轮新建、十分钟内又改写」的卡，账本里不该记成「更新既有卡」：读者看到
+# 「更新」会以为这卡早就在，事实是这一轮才出现。判据只能靠建卡时间，而
+# `--updated` 是人手写的声明，记不住先后。故写云建卡这一手自己记时间戳。
+CREATED_KEEP_SECONDS = 600
+
+
+def creates_path() -> Path:
+    """本轮新建过的 id 与建卡时刻，与账本同目录，过窗口即可丢。"""
+    return ledger_path().parent / "creates.json"
+
+
+def _load_creates(path: Path) -> dict[str, int]:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    raw = data.get("ids") if isinstance(data, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for key, val in raw.items():
+        if isinstance(key, str) and key and isinstance(val, (int, float)):
+            out[key] = int(val)
+    return out
+
+
+def record_create(memo_id: str, ts: int | None = None) -> None:
+    """记下这一轮新建的卡与时刻；同一 id 只留最早那条（重写不改建卡时间）。"""
+    if not memo_id:
+        return
+    path = creates_path()
+    data = _load_creates(path)
+    now = int(ts if ts is not None else datetime.now().timestamp())
+    if memo_id not in data:
+        data[memo_id] = now
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"ids": data}, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def peek_creates() -> dict[str, int]:
+    return _load_creates(creates_path())
+
+
+def created_within(memo_id: str, seconds: int = CREATED_KEEP_SECONDS,
+                   now: int | None = None) -> bool:
+    """这张卡是否在本轮窗口内新建（默认十分钟）。"""
+    ts = peek_creates().get(memo_id)
+    if ts is None:
+        return False
+    cur = int(now if now is not None else datetime.now().timestamp())
+    return 0 <= cur - ts <= seconds
+
+
+def clear_creates() -> None:
+    creates_path().unlink(missing_ok=True)

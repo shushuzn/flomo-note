@@ -1138,6 +1138,14 @@ def write_one(run, draft: str, verify: str, *, update_id: str = "",
         if code != 0:
             res["code"] = code
             return res
+        # 建卡时刻留痕（H39）：本轮新建、十分钟内又改写的卡仍按新建记，判据只能
+        # 靠时间戳；`--updated` 是人手写的声明，记不住建卡与改写的先后。
+        try:
+            import round_ledger
+            if memo_id:
+                round_ledger.record_create(memo_id)
+        except Exception as exc:  # noqa: BLE001 — 留痕失败不该把已写成的卡判成失败
+            print(f"[提示] 建卡留痕没写成：{exc}", file=sys.stderr)
 
     # 覆盖差异先算好、后打印：复核失败也照样要打，而那时已经在 return 的路上
     res.update({"id": memo_id, "reused": bool(reused),

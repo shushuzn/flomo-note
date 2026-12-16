@@ -110,6 +110,21 @@ check("closed_before 认出已结账的素材", _cb is not None and _cb.get("det
 check("closed_before 对没记过的素材返回 None",
       RL.closed_before("https://example.com/none") is None)
 
+# 新建时间戳（H39）：新建后十分钟内改写仍按新建记，判据只能靠建卡时刻。
+RL.clear_creates()
+RL.record_create("MjcwNTY0MDU4", ts=1000)
+check("record_create 落盘建卡时刻", RL.peek_creates().get("MjcwNTY0MDU4") == 1000,
+      RL.peek_creates())
+check("created_within 窗口内为真", RL.created_within("MjcwNTY0MDU4", now=1300))
+check("created_within 恰好十分钟边界为真", RL.created_within("MjcwNTY0MDU4", now=1600))
+check("created_within 过窗口为假", not RL.created_within("MjcwNTY0MDU4", now=1601))
+check("created_within 对没建过的 id 为假", not RL.created_within("MjY0MDk0NDkw", now=1100))
+RL.record_create("MjcwNTY0MDU4", ts=1200)
+check("同一 id 重记不改最早的建卡时刻", RL.peek_creates()["MjcwNTY0MDU4"] == 1000,
+      RL.peek_creates())
+RL.clear_creates()
+check("clear_creates 清空留痕", RL.peek_creates() == {}, RL.peek_creates())
+
 print("---")
 print("全部通过" if all(RESULTS) else "存在失败用例")
 sys.exit(0 if all(RESULTS) else 1)

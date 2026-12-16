@@ -271,6 +271,30 @@ try:
           f"rc={up_rc}, updated={last.get('updated')!r}, out={up_out[:160]!r}, "
           f"err={up_err[:160]!r}")
 
+    # H39：本轮新建的卡十分钟内又改写，仍按新建记——人手把 id 写进 --updated
+    # 时账本要剔除它，不写也不许判「更新漏报」。判据是建卡时间戳。
+    _lm.open_round(URL, "/tmp/x.txt")
+    _lm.record_create("MjY0MDk0NTEy")
+    _lm.record_update("MjY0MDk0NTEy")
+    new_rc, new_out, new_err = run(["--url", URL, "--objects", "对象甲",
+                                   "--published", "MjY0MDk0NDkw,MjY0MDk0NTEy",
+                                   "--updated", "MjY0MDk0NTEy", "--bodies", "none"])
+    _rows_new = json.loads(LEDGER.read_text(encoding="utf-8"))["rounds"]
+    _last_new = [r for r in _rows_new if r.get("url") == URL and r.get("closed_at")][-1]
+    check("十分钟内新建后更新：--updated 被剔除，账本记成新建",
+          new_rc == 0 and _last_new.get("updated") == "" and "按新建计" in new_out,
+          f"rc={new_rc}, updated={_last_new.get('updated')!r}, "
+          f"out={new_out[:200]!r}, err={new_err[:200]!r}")
+
+    _lm.open_round(URL, "/tmp/x.txt")
+    _lm.record_create("MjY0MDk0NTEy")
+    _lm.record_update("MjY0MDk0NTEy")
+    new2_rc, new2_out, new2_err = run(["--url", URL, "--objects", "对象甲",
+                                      "--published", "MjY0MDk0NDkw,MjY0MDk0NTEy",
+                                      "--bodies", "none"])
+    check("十分钟内新建后更新：漏写 --updated 也不拦",
+          new2_rc == 0, f"rc={new2_rc}, err={new2_err[:200]!r}")
+
     # 重复关账：同一素材没重新开账就再关一次，必须拒。旧实现账上没有未结轮次时
     # 会「补开一轮再关」，于是连跑三次也能三次成功、屏幕每行都写「已关闭」。
     _rows_before = len(json.loads(LEDGER.read_text(encoding="utf-8"))["rounds"])

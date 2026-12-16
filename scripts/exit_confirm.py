@@ -201,11 +201,19 @@ def main():
             print(f"[退出拦截] --updated 里有不像 memo id 的值：{', '.join(bad_up)}",
                   file=sys.stderr)
             return 1
+        # 本轮新建、十分钟内又改写的卡按新建计（H39）：模型写完一张卡常因回读
+        # 发现措辞失实就地覆写一次，人手会把这类 id 写进 --updated，报告于是把
+        # 本轮才出现的卡说成「更新」。判据取建卡时间戳（publish 建卡那一手已留痕）。
+        recent = [x for x in updated if round_ledger.created_within(x)]
+        if recent:
+            updated = [x for x in updated if x not in recent]
+            print(f"[提示] 这些卡本轮新建后十分钟内又改写，按新建计：{', '.join(recent)}")
         # 本轮真的走过覆盖更新（publish 的 --update-id 分支已留痕），却在 --updated
         # 里没写：账本会把更新卡记成新建，报告只能把它塞进「新建：」段——读起来就是
         # 「这张是新卡」，与事实相反。这类错云端看不出来，只能在这一手拦住。
         forgot = [x for x in round_ledger.peek_updates()
-                  if x in published and x not in updated]
+                  if x in published and x not in updated
+                  and not round_ledger.created_within(x)]
         if forgot:
             print(f"[退出拦截] 这些 id 本轮是覆盖更新，但 --updated 没写：{', '.join(forgot)}"
                   f"\n  账本会把它们记成新建，报告就会把更新卡写进「新建：」段。"
@@ -246,6 +254,7 @@ def main():
         print(f"[关账] 建卡 {len(published)} 张{split}，对象 {len(objs)} 个"
               f"（{'、'.join(objs)}），素材 {len(urls)} 条已关闭")
         round_ledger.clear_updates()
+        round_ledger.clear_creates()
         if backfilled:
             print("[提示] 这些素材账上原本没有开账记录（直接粘贴全文或旧轮次已裁），"
                   f"已补录一条并关闭：{'、'.join(backfilled)}")
