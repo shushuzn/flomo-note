@@ -634,8 +634,8 @@ def _check_under_investigation_name(lines):
     if core[0] not in COMMON_SURNAMES:
         return
     err(f"概念名「{core}」是通报当事人的姓名：被查干部不以姓名为概念名（H36），"
-        f"换成其职务（如「某市市长」），卡内按任期列出担任过该职务者、被查者标「被查」，"
-        f"口径停在「涉嫌 / 正接受」")
+        f"换成他担任的职务（如「某市市长」），卡内写这个职务的历任人员、按任期先后排列，"
+        f"被查者标「被查」，口径停在「涉嫌 / 正接受」；不列该人历任过哪些职务")
 
 
 def _check_carrier(lines):
