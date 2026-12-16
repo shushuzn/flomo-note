@@ -73,6 +73,15 @@ class TopSlice:
 _CACHE_PATH = Path(__file__).resolve().parent.parent / ".workbuddy" / "tagtree_cache.json"
 _CACHE_TTL = 1800
 
+# `tag_search` 的单次代价实测 3–6 秒（比文档注释里的 1–2 秒高一个档），而同一轮里
+# 多张卡、同一张卡改稿重跑、闸门与查重两段都会按同样的词查同一批簇名。故再加一层
+# 关键词级缓存：先内存（同进程内多卡共享），再落盘（TTL 180 秒，跨命令）。
+# TTL 取短是刻意的：新二级刚建完还在等异步生效，长缓存会把「刚建的簇」报成不存在。
+_SEARCH_CACHE_PATH = (Path(__file__).resolve().parent.parent
+                      / ".workbuddy" / "tag_search_cache.json")
+_SEARCH_CACHE_TTL = 180
+_SEARCH_MEM: dict[tuple[str, int], list[str]] = {}
+
 
 def _cache_read(top: str):
     try:
@@ -130,12 +139,54 @@ def fetch_top(client, top: str, limit: int = DEFAULT_LIMIT) -> TopSlice:
     return sl
 
 
+def _search_cache_read(key: tuple[str, int]):
+    mem = _SEARCH_MEM.get(key)
+    if mem is not None:
+        return list(mem)
+    try:
+        data = json.loads(_SEARCH_CACHE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    ent = data.get(f"{key[0]}|{key[1]}")
+    if not ent or time.time() - float(ent.get("at", 0)) > _SEARCH_CACHE_TTL:
+        return None
+    names = [str(x) for x in (ent.get("names") or [])]
+    _SEARCH_MEM[key] = list(names)
+    return names
+
+
+def _search_cache_write(key: tuple[str, int], names: list[str]) -> None:
+    _SEARCH_MEM[key] = list(names)
+    try:
+        data = json.loads(_SEARCH_CACHE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    now = time.time()
+    data = {k: v for k, v in data.items()
+            if isinstance(v, dict) and now - float(v.get("at", 0)) <= _SEARCH_CACHE_TTL}
+    data[f"{key[0]}|{key[1]}"] = {"names": names, "at": now}
+    try:
+        _SEARCH_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _SEARCH_CACHE_PATH.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def search_names(client, keyword: str, limit: int = SEARCH_LIMIT) -> list[str]:
     """按关键词搜标签名（子串匹配），返回命中的标签路径。
 
     只用来做两件事：跨顶层查同名写法、以及某个顶层取不到时逐名兜底。
     服务端单次上限 50 条，宽泛词只能取下界——不要拿它当全量枚举。
+
+    真客户端命中 180 秒内的缓存即不联网（同轮多卡共享，见 `_SEARCH_CACHE_TTL`）；
+    用例里的假客户端一律现查——同一句关键词配不同回包是常态，缓存会让用例失真。
     """
+    key = (keyword, limit)
+    cache_on = isinstance(client, FlomoClient)
+    if cache_on:
+        hit = _search_cache_read(key)
+        if hit is not None:
+            return hit
     try:
         sc = tool_data(client.tool("tag_search", {"keywords": keyword, "limit": limit}))
     except Exception:  # noqa: BLE001 — 搜不到就当没命中，缺的那部分由调用方按截断另判
@@ -145,6 +196,8 @@ def search_names(client, keyword: str, limit: int = SEARCH_LIMIT) -> list[str]:
         name = t.get("name") if isinstance(t, dict) else str(t)
         if name:
             out.append(str(name))
+    if cache_on:
+        _search_cache_write(key, out)
     return out
 
 

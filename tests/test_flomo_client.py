@@ -976,7 +976,7 @@ def run_init_retry_cases():
         c = object.__new__(FC.FlomoClient)
         engine = Boom(2)
         c._post = engine.post
-        FC.FlomoClient.init(c)
+        FC.FlomoClient.init(c, reuse=False)
         # init 含两次握手：initialize（重发 3 次）+ notifications/initialized（1 次）
         RESULTS.append(("握手·503 两次后成功", engine.calls == 4))
 
@@ -985,7 +985,7 @@ def run_init_retry_cases():
         c2._post = e2.post
         raised = False
         try:
-            FC.FlomoClient.init(c2)
+            FC.FlomoClient.init(c2, reuse=False)
         except FC.FlomoError:
             raised = True
         RESULTS.append(("握手·三次全 503 仍抛错", raised and e2.calls == 3))
@@ -995,12 +995,70 @@ def run_init_retry_cases():
         c3._post = e3.post
         raised = False
         try:
-            FC.FlomoClient.init(c3)
+            FC.FlomoClient.init(c3, reuse=False)
         except FC.ServerRefusal as exc:
             raised = getattr(exc, "status", 0) == 429
         RESULTS.append(("握手·429 不重发", raised and e3.calls == 1))
     finally:
         FC.time.sleep = saved
+
+
+def run_session_reuse_cases():
+    """握手会话落盘复用：会话号 30 分钟内先探一次 tools/list，通了就不重握手。
+
+    事实依据：每个脚本进程都要 initialize + notifications/initialized 两跳，实测 2.5 秒，
+    一轮十来条命令就是半分钟。MCP 的 HTTP 传输本就把会话交给客户端保管，复用是常态。
+    探不通（服务端拒绝该会话）必须回落完整握手：把过期会话当成能用的通道，后面每一次
+    读都会失败，而失败信息长成「云端出问题」。
+    """
+    import tempfile
+    import time
+
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "mcp_session.json"
+        path.write_text(json.dumps({"sid": "SID-1", "at": time.time()}), encoding="utf-8")
+        saved = FC._SESSION_CACHE_PATH
+        FC._SESSION_CACHE_PATH = path
+        try:
+            c = object.__new__(FC.FlomoClient)
+            methods: list[str] = []
+
+            def ok_post(payload, with_session=True, idempotent=True):
+                methods.append(str(payload.get("method")))
+                return {"tools": []}
+
+            c._post = ok_post
+            FC.FlomoClient.init(c)
+            RESULTS.append(("会话复用·只探一次不重握手", methods == ["tools/list"]))
+
+            c2 = object.__new__(FC.FlomoClient)
+            methods2: list[str] = []
+
+            def stale_post(payload, with_session=True, idempotent=True):
+                methods2.append(str(payload.get("method")))
+                if payload.get("method") == "tools/list":
+                    raise FC.ServerRefusal("会话失效", status=404, body="")
+                return {"ok": True}
+
+            c2._post = stale_post
+            FC.FlomoClient.init(c2)
+            RESULTS.append(("会话失效·回落完整握手",
+                            methods2 == ["tools/list", "initialize",
+                                         "notifications/initialized"]))
+
+            c3 = object.__new__(FC.FlomoClient)
+            methods3: list[str] = []
+
+            def plain_post(payload, with_session=True, idempotent=True):
+                methods3.append(str(payload.get("method")))
+                return {"ok": True}
+
+            c3._post = plain_post
+            FC.FlomoClient.init(c3, reuse=False)
+            RESULTS.append(("关闭复用·直接握手",
+                            methods3 == ["initialize", "notifications/initialized"]))
+        finally:
+            FC._SESSION_CACHE_PATH = saved
 
 
 def run_refusal_cases():
@@ -1065,6 +1123,7 @@ if __name__ == "__main__":
     run_rate_limit_cases()
     run_read_retry_cases()
     run_init_retry_cases()
+    run_session_reuse_cases()
     print("---")
     print("全部通过" if all(RESULTS) else "存在失败用例")
     sys.exit(0 if all(RESULTS) else 1)

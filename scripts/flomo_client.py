@@ -58,6 +58,36 @@ from memo_util import (
 )
 
 ENDPOINT = "https://flomoapp.com/mcp"
+
+# MCP 的 HTTP 传输本来就把会话交给客户端保管（后续请求带 `Mcp-Session-Id`），
+# 但每个脚本进程都从头握手一次，代价实测 2.5 秒；一轮十来条命令就是半分钟。
+# 故把会话号落盘复用：先用 `tools/list` 探一次（约 0.3 秒），通了就不重新握手，
+# 探不通（会话过期/服务端换了实例）再走完整 initialize。
+_SESSION_CACHE_PATH = (Path(__file__).resolve().parent.parent
+                       / ".workbuddy" / "mcp_session.json")
+_SESSION_TTL = 1800
+
+
+def _load_session() -> str:
+    try:
+        data = json.loads(_SESSION_CACHE_PATH.read_text(encoding="utf-8"))
+        sid = str(data.get("sid") or "")
+        if sid and time.time() - float(data.get("at", 0)) <= _SESSION_TTL:
+            return sid
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def _store_session(sid: str) -> None:
+    if not sid:
+        return
+    try:
+        _SESSION_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _SESSION_CACHE_PATH.write_text(
+            json.dumps({"sid": sid, "at": time.time()}), encoding="utf-8")
+    except OSError:
+        pass
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _IDS = itertools.count(1)
 
@@ -459,7 +489,20 @@ class FlomoClient:
         # JSON-RPC 通知（如 notifications/initialized）无 result/error，属正常空响应
         return None
 
-    def init(self) -> None:
+    def init(self, reuse: bool = True) -> None:
+        # 先试落盘会话：`tools/list` 是一次协议发现，不读任何卡片数据，代价 0.3 秒上下。
+        # 通了就省掉 2.5 秒的 initialize + notifications/initialized 两跳；
+        # 只有「服务端明确拒了这次会话」（4xx/5xx）才回落——网络不通时不该再打一次。
+        if reuse:
+            sid = _load_session()
+            if sid:
+                self._session = sid
+                try:
+                    self._post({"jsonrpc": "2.0", "id": next(_IDS),
+                                "method": "tools/list", "params": {}}, with_session=True)
+                    return
+                except ServerRefusal:
+                    self._session = None
         # 握手也会被上游抖动打回 503：实测闸门跑到一半报「服务端拒绝本次调用」，
         # 整轮作废重跑，代价是整个闸门。initialize 是只读、可重复的协议方法，
         # 故与读工具同策：只对 5xx 退避重发（1.5 秒、3 秒），429 与其他状态码照旧直报。
@@ -485,6 +528,8 @@ class FlomoClient:
             {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
             with_session=True,
         )
+        # 会话号落盘，下一条命令直接复用（`_SESSION_TTL` 内有效）
+        _store_session(getattr(self, "_session", "") or "")
 
     def tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
         payload = {
