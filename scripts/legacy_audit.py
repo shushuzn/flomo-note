@@ -107,7 +107,7 @@ def audit_one(content: str) -> list[str]:
     cadre = any(t in content.splitlines()[0] for t in _CADRE_TAGS)
     if core and cadre and "·" in core:
         reasons.append("人名题: 概念名是音译姓名，应换成职务名")
-    if core and re.fullmatch(r"[\u4e00-\u9fff·]{2,6}", core) and \
+    if cadre and core and re.fullmatch(r"[\u4e00-\u9fff·]{2,6}", core) and \
             core[0] in validate_memo.COMMON_SURNAMES and \
             not any(t in core for t in validate_memo.ROLE_OR_ORG_TOKENS):
         reasons.append("人名题: 概念名是姓名，应换成职务名")
