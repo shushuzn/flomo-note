@@ -594,6 +594,50 @@ def _check_quiz_context(content):
             "）：题目结构归载体，卡片只写被问到的那一个概念（H35）")
 
 
+# 5.15) 被查干部以姓名为卡名（ERR）：通报类素材的主体换成职务（H36）。
+# 判据是两条同时成立：正文出现通报语境，且概念名是「姓氏起头 + 2–6 个汉字」的人名形态。
+# 只写在读侧、不做语义推断：带职务 / 机构词的名（`某市市长`、`某局`）一律放行，
+# 罪名与制度名（留置、双开、受贿）按白名单放行——它们本身就是概念，不是当事人。
+UNDER_INVESTIGATION_RE = re.compile(
+    r"涉嫌严重违纪违法|严重违纪违法|接受纪律审查和监察调查|接受审查调查|"
+    r"被留置|被双开|开除党籍|开除公职")
+COMMON_SURNAMES = frozenset(
+    "王李张刘陈杨黄赵吴周徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程"
+    "苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏付方邹熊秦白江阎薛尹段雷黎史龙陶贺顾毛郝龚邵万钱"
+    "严覃武戴莫孔向汤")
+ROLE_OR_ORG_TOKENS = (
+    "书记", "委员", "主席", "市长", "省长", "县长", "区长", "镇长", "乡长", "主任", "局长",
+    "厅长", "部长", "院长", "校长", "馆长", "所长", "站长", "社长", "队长", "组长", "庭长",
+    "检察长", "法官", "董事长", "总经理", "经理", "行长", "司长", "处长", "科长", "参赞",
+    "大使", "秘书", "专员", "督察", "巡视", "代表", "董事", "监事", "办公厅", "委员会",
+    "政府", "法院", "检察院", "纪委", "监委", "公安", "公司", "集团", "管理局", "署", "办",
+    "中心", "学校", "医院", "银行", "大学", "学院", "研究所", "研究院")
+CONCEPT_NOT_PERSON = frozenset((
+    "留置", "双开", "审查调查", "纪律审查", "监察调查", "受贿", "贪污", "渎职", "纪律处分",
+    "党纪处分", "政务处分", "职务违法", "职务犯罪", "巡视", "巡察", "举报", "八项规定",
+    "四风", "廉洁", "监察法", "处分条例"))
+
+
+def _check_under_investigation_name(lines):
+    """5.15) 被查干部以姓名为卡名（ERR）：通报类素材改立职务卡（H36）。"""
+    idx = concept_name_index(lines)
+    if idx is None:
+        return
+    name = lines[idx].strip()
+    if not name or not UNDER_INVESTIGATION_RE.search("\n".join(lines)):
+        return
+    core = re.sub(r"[（(].*?[)）]", "", name).strip()
+    if core in CONCEPT_NOT_PERSON or any(t in core for t in ROLE_OR_ORG_TOKENS):
+        return
+    if not re.fullmatch(r"[\u4e00-\u9fff·]{2,6}", core):
+        return
+    if core[0] not in COMMON_SURNAMES:
+        return
+    err(f"概念名「{core}」是通报当事人的姓名：被查干部不以姓名为概念名（H36），"
+        f"换成其职务（如「某市市长」），卡内按任期列出担任过该职务者、被查者标「被查」，"
+        f"口径停在「涉嫌 / 正接受」")
+
+
 def _check_carrier(lines):
     """5.6) 卡片载体元信息（ERR/WARN）：截图 / 讲义 / 页码 / UP主 等取材交代，含概念名行的载体词提示。"""
     # 5.6) 卡片载体元信息检测（ERR）
@@ -1445,6 +1489,7 @@ def check(content):
     _check_ascii_subscript(lines)         # 5.13) ASCII 下标（云端转义）
     _check_carrier(lines)                 # 5.6) 载体元信息
     _check_quiz_context(content)          # 5.14) 题库 / 试卷语境
+    _check_under_investigation_name(lines)  # 5.15) 被查干部以姓名为卡名
     _check_event_source(lines)            # 5.8) 事件来源信息
     _check_bracket_signature(lines)       # 5.11) 括号署名
     _check_template_echo(content, lines)  # 5.7) 模板前缀回显
