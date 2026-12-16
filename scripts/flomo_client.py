@@ -495,7 +495,18 @@ class FlomoClient:
             finally:
                 release_write_slot(slot)
         # 读工具允许在通道失败时换出口重发：重复读没有副作用。
-        return self._post(payload, idempotent=True)
+        # 边缘对上游约 4 秒判超时，回的 `HTTP 503 upstream connect error` 是**上游抖动**，
+        # 与卡片内容、关键词无关：实测同一 token 连发 6 次读，会有 2 次撞上 503，
+        # 而闸门一轮要连打十几次读，于是整轮卡在「取命中全文」这一步。读没有副作用，
+        # 故对 5xx 退避重发（最多三次，间隔 1.5 秒、3 秒），把抖动挡在调用层。
+        for attempt in range(3):
+            try:
+                return self._post(payload, idempotent=True)
+            except ServerRefusal as exc:
+                if getattr(exc, "status", 0) not in (500, 502, 503, 504) or attempt == 2:
+                    raise
+                time.sleep(1.5 * (attempt + 1))
+        raise FlomoError("读请求三次均被服务端 5xx 拒绝")
 
     def tools_list(self) -> Any:
         """列出云端 MCP 暴露的全部工具（协议层元信息，不读任何卡片数据）。

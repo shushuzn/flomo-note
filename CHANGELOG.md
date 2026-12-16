@@ -1,5 +1,9 @@
 # 变更记录
 
+## v1.3.28
+
+- **读请求遇上游 5xx 退避重发，闸门取全文整批失败改逐张回退。** 事故：一轮素材里 `memo_batch_get` 反复回 `HTTP 503 upstream connect error`，闸门卡在「取命中全文」，卡片一张也写不出来。实测同一 token 连发 6 次读有 2 次撞 503，而闸门一轮要连打十几次读，必然踩中。修复：`flomo_client.FlomoClient.tool` 对**读工具**在 5xx（500/502/503/504）时退避重发三次（间隔 1.5 秒、3 秒），写工具照旧不重发；`sop_gate._fetch_memos` 把整批 5 张的失败降级为逐张再取，三处取全文入口（命中卡打印、截断快照回取、同名候选打印）统一走它。用例：`test_flomo_client.py` 补三条读重发契约（503 两次后成功、三次全 503 仍抛错、4xx 不重发），`test_sop_gate.py` 补两条（批被拒后逐张取到全部、单张也取不到时跳过不炸）。
+
 ## v1.3.27
 
 - **新建后十分钟内又改写的卡，账本与报告仍按新建记。** 写卡流程里「写完回读、发现措辞失实就地覆写」是常态，此前 `--updated` 是人手声明的，人一分不清建卡与改写的先后，就会把本轮才出现的卡记成「更新既有卡」，报告里读起来像老卡补录。现在 `publish.py` 建卡成功即落建卡时间戳（`round_ledger.record_create` → `.workbuddy/creates.json`），`exit_confirm.py` 关账时把十分钟内新建的 id 从 `--updated` 剔除并打印「按新建计」，同时不再把它们判成「更新漏报」；过十分钟才按更新算。`test_round_ledger.py` 补六条用例（窗口内、边界、过窗、未建、重记保留最早时刻、清理），`test_exit_confirm.py` 补两条（写了 `--updated` 被剔除、漏写不拦）。SKILL.md 新增 H39，锚点登记进 `check_skill_docs.py`。

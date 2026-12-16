@@ -899,6 +899,58 @@ def run_rate_limit_cases():
                 os.environ[key] = val
 
 
+def run_read_retry_cases():
+    """读请求遇 5xx 退避重发：上游抖动不该让整轮卡在「取命中全文」。
+
+    事实依据：同一 token 连发 6 次读，实测 2 次回 `HTTP 503 upstream connect error`；
+    闸门一轮要连打十几次读，不重发就过不去。读写之别是硬线——写工具不重发。
+    """
+    class Boom:
+        def __init__(self, fails, status=503):
+            self.fails = fails
+            self.status = status
+            self.calls = 0
+
+        def post(self, payload, idempotent=True):
+            self.calls += 1
+            if self.calls <= self.fails:
+                raise FC.ServerRefusal(f"服务端拒绝本次调用（HTTP {self.status}）",
+                                       status=self.status, body="reset")
+            return {"ok": True}
+
+    saved = FC.time.sleep
+    FC.time.sleep = lambda s: None
+    try:
+        c = object.__new__(FC.FlomoClient)
+        c._post = Boom(2).post
+        engine = Boom(2)
+        c._post = engine.post
+        res = FC.FlomoClient.tool(c, "memo_batch_get", {"ids": ["x"]})
+        RESULTS.append(("读·503 两次后成功", res == {"ok": True} and engine.calls == 3))
+
+        c2 = object.__new__(FC.FlomoClient)
+        e2 = Boom(3)
+        c2._post = e2.post
+        raised = False
+        try:
+            FC.FlomoClient.tool(c2, "memo_search", {"keywords": "a"})
+        except FC.FlomoError:
+            raised = True
+        RESULTS.append(("读·三次全 503 仍抛错", raised and e2.calls == 3))
+
+        c3 = object.__new__(FC.FlomoClient)
+        e3 = Boom(9, status=400)
+        c3._post = e3.post
+        raised = False
+        try:
+            FC.FlomoClient.tool(c3, "memo_search", {"keywords": "a"})
+        except FC.ServerRefusal as exc:
+            raised = getattr(exc, "status", 0) == 400
+        RESULTS.append(("4xx 不重发", raised and e3.calls == 1))
+    finally:
+        FC.time.sleep = saved
+
+
 def run_refusal_cases():
     """服务端拒绝（HTTP 4xx/5xx，含 429）：报原文、不重试、不换关键词继续打。
 
@@ -959,6 +1011,7 @@ if __name__ == "__main__":
     run_write_limit_cases()
     run_refusal_cases()
     run_rate_limit_cases()
+    run_read_retry_cases()
     print("---")
     print("全部通过" if all(RESULTS) else "存在失败用例")
     sys.exit(0 if all(RESULTS) else 1)

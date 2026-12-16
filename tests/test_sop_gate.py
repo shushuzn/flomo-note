@@ -1134,6 +1134,48 @@ def run_concept_relation_cases():
     check("并存·分词不同不判 twin", twin("RestClient", "RestClient 迁移") is False)
 
 
+def run_fetch_memos_cases():
+    """取全文批被 503 拒时退回逐张：整批失败不该让闸门整轮过不去。
+
+    事实依据：`memo_batch_get` 5 张一批仍会在边缘约 4 秒被上游掐断（503），
+    这一批里只要有一张卡就整批失败；单张重试能过，整批重试过不了。
+    """
+    class Fake:
+        def __init__(self):
+            self.calls = []
+
+        def tool(self, name, arguments=None):
+            ids = list((arguments or {}).get("ids") or [])
+            self.calls.append(len(ids))
+            if len(ids) > 1:
+                raise GATE.FlomoError("服务端拒绝本次调用（HTTP 503）")
+            mid = ids[0]
+            return {"structuredContent": {"memos": [
+                {"id": mid, "content": "c-" + mid, "word_count": 2}]}}
+
+    f = Fake()
+    got = GATE._fetch_memos(f, ["a", "b", "c"])
+    RESULTS.append(("批被拒后逐张取到全部", sorted(got) == ["a", "b", "c"]))
+    RESULTS.append(("先试整批再逐张", f.calls == [3, 1, 1, 1]))
+
+    class Partial:
+        def __init__(self):
+            self.n = 0
+
+        def tool(self, name, arguments=None):
+            ids = list((arguments or {}).get("ids") or [])
+            self.n += 1
+            if len(ids) > 1:
+                return {"structuredContent": {"memos": [
+                    {"id": ids[0], "content": "c-" + ids[0]}]}}
+            if ids[0] == "x":
+                raise GATE.FlomoError("服务端拒绝本次调用（HTTP 503）")
+            return {"structuredContent": {"memos": [{"id": ids[0], "content": "c"}]}}
+
+    got2 = GATE._fetch_memos(Partial(), ["a", "x"])
+    RESULTS.append(("单张也取不到时跳过不炸", sorted(got2) == ["a"]))
+
+
 if __name__ == "__main__":
     run_signature_cases()
     run_gate_check_cases()
@@ -1150,6 +1192,7 @@ if __name__ == "__main__":
     run_review_net_cases()
     run_usage_consistency_cases()
     run_concept_relation_cases()
+    run_fetch_memos_cases()
     print("---")
     print("全部通过" if all(RESULTS) else "存在失败用例")
     sys.exit(0 if all(RESULTS) else 1)

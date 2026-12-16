@@ -373,6 +373,34 @@ _FULLTEXT_CACHE = Path(__file__).resolve().parent.parent / ".workbuddy" / "fullt
 _FULLTEXT_TTL = 600  # 秒。十分钟内同一张卡的全文视为未变，够覆盖一轮改稿重跑
 
 
+def _fetch_memos(client, ids):
+    """按 ≤BATCH_GET_MAX 分批取全文；批被边缘 503 拒就退回逐张取。
+
+    事故：`memo_batch_get` 一次 5 张仍可能在边缘约 4 秒被上游掐断，回
+    `HTTP 503 upstream connect error`，而这一批里只要一张卡就整批失败，闸门
+    便卡在「取命中全文」这一步（单卡重试能过，整批重试过不了）。故批失败时
+    逐张再取一次：单张请求体小、耗时可接受，换来这一轮能真的把全文看完。
+    """
+    out = {}
+    for i in range(0, len(ids), BATCH_GET_MAX):
+        chunk = list(ids[i:i + BATCH_GET_MAX])
+        try:
+            res = _result_memos(client.tool("memo_batch_get", {"ids": chunk}))
+            for m in res:
+                out[m.get("id")] = m
+            continue
+        except FlomoError:
+            pass
+        for mid in chunk:
+            try:
+                res = _result_memos(client.tool("memo_batch_get", {"ids": [mid]}))
+            except FlomoError:
+                continue
+            for m in res:
+                out[m.get("id")] = m
+    return out
+
+
 def _cache_get(mid: str) -> str:
     """取本地全文缓存；过期或缺失返回空串（调用方据此回落到联网取全文）。"""
     try:
@@ -755,26 +783,22 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
     all_hit_ids = list(keyword_memos)
     if all_hit_ids:
         print(f"\n═══ 查重命中 {len(all_hit_ids)} 张卡，全文如下（必须逐张确认不是重复）═══")
-        # 分批取，每批≤BATCH_GET_MAX（10 条整批会被边缘 503 拒，见该常量注释）
-        for i in range(0, min(len(all_hit_ids), 20), BATCH_GET_MAX):
-            chunk = all_hit_ids[i:i+BATCH_GET_MAX]
-            res = client.tool("memo_batch_get", {"ids": chunk})
-            memos = _result_memos(res)
-            for m in memos:
-                content = m.get("content") or ""
-                lines = content.split("\n")
-                # 找概念名行：跳过标签行和空行
-                concept_line = "(无概念名行)"
-                for i, ln in enumerate(lines):
-                    s = ln.strip()
-                    if not s:
-                        continue
-                    if i == 0 and s.startswith("#"):
-                        continue
-                    concept_line = s
-                    break
-                print(f"\n── {m.get('id')} | {concept_line}")
-                print(content[:300])
+        # 分批取，批被 503 掐断时退回逐张（见 _fetch_memos）
+        for m in _fetch_memos(client, all_hit_ids[:20]).values():
+            content = m.get("content") or ""
+            lines = content.split("\n")
+            # 找概念名行：跳过标签行和空行
+            concept_line = "(无概念名行)"
+            for idx, ln in enumerate(lines):
+                s = ln.strip()
+                if not s:
+                    continue
+                if idx == 0 and s.startswith("#"):
+                    continue
+                concept_line = s
+                break
+            print(f"\n── {m.get('id')} | {concept_line}")
+            print(content[:300])
         print("═══ 命中卡全文结束 ═══\n")
 
     # 更新场景：概念名没改时，本卡自己就在候选里，同名判定无从谈起（跳过扫描，
@@ -860,17 +884,12 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
                 else:
                     miss_ids.append(_mid)
             fetched = {}
-            for _i in range(0, len(miss_ids), BATCH_GET_MAX):
-                _res = _result_memos(
-                    client.tool("memo_batch_get",
-                                {"ids": miss_ids[_i:_i + BATCH_GET_MAX]}))
-                for _m in _res:
-                    _mid = _m.get("id")
-                    if _mid in candidates and not _m.get("content_truncated") \
-                            and (_m.get("content") or "").strip():
-                        candidates[_mid] = _m
-                        fetched[_mid] = _m["content"]
-                        got += 1
+            for _mid, _m in _fetch_memos(client, miss_ids).items():
+                if _mid in candidates and not _m.get("content_truncated") \
+                        and (_m.get("content") or "").strip():
+                    candidates[_mid] = _m
+                    fetched[_mid] = _m["content"]
+                    got += 1
             _cache_put(fetched)
             sweep_rec["full_text_fetched"] = got
             notes.append(f"查重·截断快照 {len(trunc_ids)} 张，已回取全文 {got} 张"
@@ -907,12 +926,9 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
                              + sweep_rec["attr_concepts"]]
         if _ids_needing_read:
             print("\n═══ 同名/近名候选全文（逐张对照后再决定新建或更新）═══")
-            for _i in range(0, len(_ids_needing_read), BATCH_GET_MAX):
-                _chunk = _ids_needing_read[_i:_i + BATCH_GET_MAX]
-                _memos = _result_memos(client.tool("memo_batch_get", {"ids": _chunk}))
-                for _m in _memos:
-                    print(f"── {_m.get('id')} | {_m.get('word_count')} 字")
-                    print((_m.get("content") or "").strip())
+            for _m in _fetch_memos(client, _ids_needing_read).values():
+                print(f"── {_m.get('id')} | {_m.get('word_count')} 字")
+                print((_m.get("content") or "").strip())
             notes.append("查重·同名/近名候选已逐张取全文，是否同一对象按正文判断")
 
         if sweep_rec["same_concepts"]:
