@@ -17,8 +17,10 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,7 +28,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from flomo_client import tool_data  # noqa: E402
+from flomo_client import FlomoClient, tool_data  # noqa: E402
 
 DEFAULT_LIMIT = 1000
 SEARCH_LIMIT = 50
@@ -64,8 +66,49 @@ class TopSlice:
         return not self.error and not self.truncated and self.total is not None
 
 
+
+# 标签树按顶层现采要 3–4 秒/顶层（单卡 1–3 个顶层即 10 秒以上），而标签簇几乎不
+# 天天变：同一轮里十张卡、同一张卡改稿重跑，都会重复采同一批顶层。故按顶层落盘
+# 缓存（默认 10 分钟），命中即不再联网；TTL 到点自然重采，不做主动失效。
+_CACHE_PATH = Path(__file__).resolve().parent.parent / ".workbuddy" / "tagtree_cache.json"
+_CACHE_TTL = 600
+
+
+def _cache_read(top: str):
+    try:
+        data = json.loads(_CACHE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    ent = data.get(top)
+    if not ent:
+        return None
+    if time.time() - float(ent.get("at", 0)) > _CACHE_TTL:
+        return None
+    return ent
+
+
+def _cache_write(top: str, sl: TopSlice) -> None:
+    try:
+        data = json.loads(_CACHE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    data[top] = {"names": sl.names, "total": sl.total, "at": time.time()}
+    try:
+        _CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _CACHE_PATH.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def fetch_top(client, top: str, limit: int = DEFAULT_LIMIT) -> TopSlice:
-    """取一个顶层下的全部标签路径。"""
+    """取一个顶层下的全部标签路径（先看 10 分钟内的落盘缓存，命中就不联网）。"""
+    # 只给真客户端用缓存：用例里的假客户端是同一句 prefix 配不同回包，
+    # 缓存一命中就把「这一层取不全」的用例变成「取全了」，测试当场失真。
+    cache_on = isinstance(client, FlomoClient)
+    hit = _cache_read(top) if cache_on else None
+    if hit is not None:
+        return TopSlice(top=top, names=list(hit.get("names") or []),
+                        total=hit.get("total"), truncated=False)
     try:
         sc = tool_data(client.tool("tag_tree", {"prefix": top, "limit": limit}))
     except Exception as exc:  # noqa: BLE001 — 读不到≠空簇，交给调用方按 error 判
@@ -76,12 +119,15 @@ def fetch_top(client, top: str, limit: int = DEFAULT_LIMIT) -> TopSlice:
     # 截断按「服务端返回条数 vs 服务端总数」判，再本地过滤：过滤掉的属于别的顶层，
     # 若先过滤再比，宽松前缀会让每次都被误判成截断。
     truncated = total is not None and len(raw) < total
-    return TopSlice(
+    sl = TopSlice(
         top=top,
         names=[t for t in raw if _belongs(t, top)],
         total=total,
         truncated=truncated,
     )
+    if sl.ok and cache_on:
+        _cache_write(top, sl)
+    return sl
 
 
 def search_names(client, keyword: str, limit: int = SEARCH_LIMIT) -> list[str]:

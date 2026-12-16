@@ -1176,6 +1176,31 @@ def run_fetch_memos_cases():
     RESULTS.append(("单张也取不到时跳过不炸", sorted(got2) == ["a"]))
 
 
+def run_cache_cases():
+    """翻页缓存与「假客户端不缓存」两条边界。
+
+    事实依据：整簇翻页一次 3–6 秒，一轮十张卡查同一批簇要重复几十次；但用例里的假
+    客户端是同一句查询配不同回包，缓存一旦生效会把「第二页才有同名卡」整页吞掉。
+    """
+    class Fake:
+        def __init__(self):
+            self.calls = 0
+
+        def tool(self, name, arguments=None):
+            self.calls += 1
+            return {"structuredContent": {"memos": [
+                {"id": "m1", "content": "#科技/机器人\n某测试概念名\n结论"}]}}
+
+    f = Fake()
+    first, _trunc = GATE._sweep_memos(f, {"tag": "科技/机器人"}, max_pages=2)
+    second, _trunc2 = GATE._sweep_memos(f, {"tag": "科技/机器人"}, max_pages=2)
+    RESULTS.append(("假客户端两次都真查（不缓存）",
+                     f.calls == 2 and len(first) == len(second) == 1))
+
+    key = GATE._sweep_key({"tag": "科技/机器人"}, 2)
+    RESULTS.append(("缓存键含查询参数与页数", "科技/机器人" in key and '"n": 2' in key))
+
+
 if __name__ == "__main__":
     run_signature_cases()
     run_gate_check_cases()
@@ -1193,6 +1218,7 @@ if __name__ == "__main__":
     run_usage_consistency_cases()
     run_concept_relation_cases()
     run_fetch_memos_cases()
+    run_cache_cases()
     print("---")
     print("全部通过" if all(RESULTS) else "存在失败用例")
     sys.exit(0 if all(RESULTS) else 1)

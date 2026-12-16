@@ -129,6 +129,9 @@ _OPTS = [
     CLI.Opt("--skip-reason", "skip_reason", default="",
             hint="--skip-web 的理由（闸门强制要求；只有确认非术语卡才可跳过检索）"),
     CLI.Opt("--no-verify-card", "no_verify_card", "flag"),
+    CLI.Opt("--reuse-gate", "reuse_gate", "flag",
+            hint="复用 180 秒内、签名相符的闸门凭证，不重复跑闸门（闸门单卡 55–70 秒，"
+                 "与写入挤在一条命令会超单条上限）"),
 ]
 
 
@@ -983,11 +986,60 @@ def _concept(draft: str) -> str:
     return heads[1] if len(heads) > 1 else "?"
 
 
+
+# 闸门单卡实测 55–70 秒（标签树 + 整簇查重都是联网现采），而 `publish` 每次都从头
+# 再跑一遍闸门，于是「闸门 + 质检 + 写入 + 回读」挤在一条命令里必超单条上限。
+# 闸门对同一份正文是幂等的：凭证按正文签名落盘（`signature_key`），覆盖的正是这份
+# 正文。故给 `--reuse-gate`：签名相同、凭证在 180 秒内的，直接认，不重复联网。
+# 超过 180 秒或签名不符则照常重跑——不给「拿旧凭证写过时正文」留口子。
+GATE_REUSE_SECONDS = 180
+
+
+def _gate_credential_path(content: str):
+    """这份正文对应的闸门凭证路径（与 sop_gate 同源签名，保证文件名口径一致）。"""
+    try:
+        from sop_gate import GATE_DIR, memo_signature, signature_key
+    except ImportError:
+        return None
+    sig = memo_signature(content)
+    if not sig:
+        return None
+    return GATE_DIR / f"{signature_key(sig)}.json"
+
+
+def _reusable_gate(content: str):
+    """返回可复用的闸门凭证路径；没有或不新鲜则 None。"""
+    path = _gate_credential_path(content)
+    if path is None:
+        return None
+    try:
+        if time.time() - path.stat().st_mtime > GATE_REUSE_SECONDS:
+            return None
+    except OSError:
+        return None
+    return path
+
+
 def precheck(run, draft: str, verify: str, skip_web: bool, update_id: str = "",
              prefix: str = "", allow_near: str = "", skip_reason: str = "",
-             allow_attr: str = "") -> int:
+             allow_attr: str = "", reuse_gate: bool = False) -> int:
     """① 闸门 → ② 质检。返回 0 通过 / 2 闸门未过 / 3 质检 ERR。**不写云。**"""
     _step(prefix + "① 流程闸门 sop_gate")
+    reused = None
+    if reuse_gate:
+        reused = _reusable_gate(Path(draft).read_text(encoding="utf-8-sig"))
+    if reused is not None:
+        print(f"[复用] 闸门凭证 180 秒内且签名相符：{reused}")
+        print("[通过] 闸门")
+    else:
+        code = _run_gate(run, draft, verify, skip_web, update_id, allow_near,
+                         skip_reason, allow_attr, prefix)
+        if code:
+            return code
+    return _gate_rest(run, draft, verify, skip_web, allow_attr, prefix)
+
+
+def _run_gate(run, draft, verify, skip_web, update_id, allow_near, skip_reason, allow_attr, prefix):
     gate_cmd = [PY, str(SCRIPT_DIR / "sop_gate.py"), "--memo", draft]
     if verify:
         gate_cmd += ["--verify", verify]
@@ -1016,6 +1068,8 @@ def precheck(run, draft: str, verify: str, skip_web: bool, update_id: str = "",
         return 2
     print("[通过] 闸门")
 
+
+def _gate_rest(run, draft, verify, skip_web, allow_attr, prefix):
     # ①b 检索回执：闸门只核「search_url 抓得到、页面里有这个词」，两条都能靠手填
     # 一个猜得到的文档页地址满足——那正是此前连过多轮的空子。回执证明地址是搜来的。
     if verify and not skip_web:
@@ -1535,7 +1589,7 @@ def main(argv: list[str] | None = None, exec_fn=None) -> int:
 
     code = precheck(run, draft, verify, skip_web, update_id=update_id,
                     allow_near=allow_near, skip_reason=skip_reason,
-                    allow_attr=allow_attr)
+                    allow_attr=allow_attr, reuse_gate=bool(ns["reuse_gate"]))
     if code:
         return code
 

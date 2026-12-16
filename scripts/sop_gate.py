@@ -84,6 +84,7 @@
 import argparse
 import difflib
 import json
+import os
 import re
 import sys
 import time
@@ -374,30 +375,46 @@ _FULLTEXT_TTL = 600  # 秒。十分钟内同一张卡的全文视为未变，够
 
 
 def _fetch_memos(client, ids):
-    """按 ≤BATCH_GET_MAX 分批取全文；批被边缘 503 拒就退回逐张取。
+    """按 ≤BATCH_GET_MAX 分批取全文：3 路并发，批被 5xx 拒就退回逐张。
 
-    事故：`memo_batch_get` 一次 5 张仍可能在边缘约 4 秒被上游掐断，回
-    `HTTP 503 upstream connect error`，而这一批里只要一张卡就整批失败，闸门
-    便卡在「取命中全文」这一步（单卡重试能过，整批重试过不了）。故批失败时
-    逐张再取一次：单张请求体小、耗时可接受，换来这一轮能真的把全文看完。
+    两次事故合成这一版：
+    ① `memo_batch_get` 一次 5 张仍可能在边缘约 4 秒被上游掐断（503），一批里
+       一张失败整批就废——故批失败时逐张再取。
+    ② 串行取全文是闸门耗时的主要来源：一轮 119 张截断候选 + 67 张命中候选，
+       串行要 70 秒以上，单条命令上限根本兜不住。取全文是只读、幂等，并发
+       安全，故按 3 路并发；服务端每秒 5 次的节流仍由客户端的 wait_turn 统一排队。
+       实测 5 路反而更慢：并发挤到服务端额度后连续的读被退回重试，退避的等待盖过了并行收益。
     """
+    from concurrent.futures import ThreadPoolExecutor
+
     out = {}
-    for i in range(0, len(ids), BATCH_GET_MAX):
-        chunk = list(ids[i:i + BATCH_GET_MAX])
+    lock = __import__("threading").Lock()
+
+    def one(chunk):
+        got = {}
         try:
-            res = _result_memos(client.tool("memo_batch_get", {"ids": chunk}))
-            for m in res:
-                out[m.get("id")] = m
-            continue
+            for m in _result_memos(client.tool("memo_batch_get", {"ids": chunk})):
+                got[m.get("id")] = m
+            return got, True
         except FlomoError:
             pass
+        ok = False
         for mid in chunk:
             try:
-                res = _result_memos(client.tool("memo_batch_get", {"ids": [mid]}))
+                for m in _result_memos(client.tool("memo_batch_get", {"ids": [mid]})):
+                    got[m.get("id")] = m
+                    ok = True
             except FlomoError:
                 continue
-            for m in res:
-                out[m.get("id")] = m
+        return got, ok
+
+    chunks = [list(ids[i:i + BATCH_GET_MAX]) for i in range(0, len(ids), BATCH_GET_MAX)]
+    if len(chunks) == 1:
+        return one(chunks[0])[0]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for got in pool.map(one, chunks):
+            with lock:
+                out.update(got[0])
     return out
 
 
@@ -613,12 +630,70 @@ def _is_same_concept_twin_name(concept, other):
     return bool(a) and a == b
 
 
+_SWEEP_CACHE_PATH = PROJECT_ROOT / ".workbuddy" / "sweep_cache.json"
+_SWEEP_TTL = 600
+_SWEEP_KEEP_FIELDS = ("id", "content", "content_truncated", "word_count", "created_at")
+
+
+def _sweep_key(params, max_pages):
+    import json as _json
+    return _json.dumps({"p": params, "n": max_pages}, ensure_ascii=False, sort_keys=True)
+
+
+def _sweep_cache_load(key):
+    try:
+        data = json.loads(_SWEEP_CACHE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    ent = data.get(key)
+    if not ent or time.time() - float(ent.get("at", 0)) > _SWEEP_TTL:
+        return None
+    return [dict(m) for m in ent.get("memos") or []], bool(ent.get("truncated"))
+
+
+def _sweep_cache_store(key, memos, truncated):
+    """整簇翻页结果落盘 10 分钟：同轮多张卡、同卡改字段重跑都采同一批簇。
+
+    一轮 10 张卡、每张 3–5 个簇，不缓存要重复翻 40 次以上（实测单次 3–6 秒，
+    合计就是整条命令超时的来源）。翻页结果只与查询参数有关，10 分钟内足够稳定。
+    过期项在写入时顺手清掉，避免文件无限长大。
+    """
+    try:
+        data = json.loads(_SWEEP_CACHE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    now = time.time()
+    data = {k: v for k, v in data.items()
+            if isinstance(v, dict) and now - float(v.get("at", 0)) <= _SWEEP_TTL}
+    trimmed = []
+    for m in memos:
+        ent = {f: m.get(f) for f in _SWEEP_KEEP_FIELDS if m.get(f) is not None}
+        if isinstance(ent.get("content"), str):
+            ent["content"] = ent["content"][:4000]
+        trimmed.append(ent)
+    data[key] = {"at": now, "memos": trimmed, "truncated": truncated}
+    try:
+        _SWEEP_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _SWEEP_CACHE_PATH.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def _sweep_memos(client, params, max_pages=SWEEP_MAX_PAGES):
     """按日期游标翻页取卡，返回 (memos, truncated)。
 
     翻页逻辑与 `scan_qualified_concepts.collect_memos(full=True)` 同口径：
     末页不足一页即到头；同一天卡片数超过一页时游标无法前进，记 `truncated`。
+    结果按查询参数落盘 10 分钟（见 `_sweep_cache_store`）：同轮多张卡查同一簇时不再翻页。
     """
+    # 只用真客户端的回包做缓存：用例里的假客户端是同一份参数配不同回包，
+    # 缓存会把「第二页才有同名卡」这类场景整页吞掉，测试当场失真。
+    cache_on = isinstance(client, FlomoClient)
+    key = _sweep_key(params, max_pages)
+    if cache_on:
+        hit = _sweep_cache_load(key)
+        if hit is not None:
+            return hit
     seen, order, end_date, truncated = {}, [], "", False
     for _ in range(max_pages):
         p = dict(params, limit=SWEEP_PAGE_LIMIT)
@@ -643,7 +718,10 @@ def _sweep_memos(client, params, max_pages=SWEEP_MAX_PAGES):
         end_date = oldest
     else:
         truncated = True
-    return [seen[i] for i in order], truncated
+    out = [seen[i] for i in order]
+    if cache_on:
+        _sweep_cache_store(key, out, truncated)
+    return out, truncated
 
 
 def _concept_identity(name):
@@ -864,7 +942,20 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
         # `content_truncated`）。拿它算字数、看正文，等于「没读全文却以为核过了」——
         # 判断并卡、覆盖还是新建，全靠这一段。故凡截断的一律先 memo_batch_get 取全，
         # 取不到就明确标出来，不把截断内容当正文用。
-        trunc_ids = [mid for mid, m in candidates.items() if m.get("content_truncated")]
+        # 先按快照判一次关系，只给「可能是同名/近名/属性卡」的和「快照里取不到概念名」的
+        # 取全文：整簇翻页一次能带 100+ 张截断快照，逐张取全文要 60 秒以上，而其中
+        # 九成以上连对象都不同——它们的概念名在快照第 2 行就写着，完全够判「不同对象」。
+        # 取全文仍是判定前提：凡要进 same/near/attr 名单、要按字数比对的，一律用全文重判。
+        cur_id = _concept_identity(concept)
+
+        def _pre_relation(m):
+            csig = memo_signature(m.get("content"))
+            if not csig:
+                return "unknown"
+            return _concept_relation(cur_id, csig["concept"]) or "none"
+
+        trunc_ids = [mid for mid, m in candidates.items()
+                     if m.get("content_truncated") and _pre_relation(m) != "none"]
         if trunc_ids:
             got = 0
             cached = 0
@@ -898,7 +989,6 @@ def _check_dedup(client, sig, blockers, notes, tree=None, anchor_id=None,
                 notes.append(f"查重·{len(trunc_ids) - got} 张候选仍只有截断快照："
                              "其字数与正文不得作为判定依据（H1）")
 
-        cur_id = _concept_identity(concept)
         for mid, m in candidates.items():
             if mid == anchor_id:
                 continue
@@ -1290,6 +1380,17 @@ def main():
         print("[早退] 第②步已有阻塞，跳过标签树与整簇查重（不做无效联网）", file=sys.stderr)
         return 1
 
+    _t = time.time()
+
+    def _stage(label):
+        """分阶段计时（GATE_TIMING=1 时打印）：闸门整段超过单次命令上限时，
+        先看是哪一段在吃时间，而不是把超时往上调。"""
+        nonlocal _t
+        if os.environ.get("GATE_TIMING"):
+            print(f"[timing] {label}: {time.time() - _t:.1f}s", file=sys.stderr, flush=True)
+        _t = time.time()
+
+    _stage("验证")
     token, _src = load_token()
     client = FlomoClient(token)
     client.init()
@@ -1308,11 +1409,15 @@ def main():
     )
     for problem in index.problems():
         notes.append(f"标签树·{problem}")
+    _stage("标签树采集")
     tag_check = _check_tags(tree, sig["tagline"], blockers, notes, index=index)  # ④
+    _stage("标签核对")
     dedup = _check_dedup(client, sig, blockers, notes, tree=tree, anchor_id=args.anchor_id,
                          allow_near=args.allow_near_concept, body=content,
                          allow_attr=args.allow_attr_card)  # ⑤
+    _stage("查重")
     review = _check_review(client, sig, blockers, notes, args.anchor_id)  # ⑧
+    _stage("复盘")
 
     notes.append(
         f"闸门边界·{len(_HUMAN_ITEMS)} 项机器判不了，须人工判定（已随凭证留痕）："

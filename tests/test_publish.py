@@ -1401,9 +1401,33 @@ def test_precheck_echoes_concept():
     check("提示删动词测试", "删动词测试" in out, out[:120])
 
 
+def test_reuse_gate_skips_gate():
+    """`--reuse-gate` 只在凭证新鲜且签名相符时跳过闸门，其余照跑。
+
+    事实依据：闸门单卡 55–70 秒，与写入挤在一条命令里必超单条上限；把它拆成两条命令
+    的前提是第二条能认第一条的凭证，而不是重跑一遍。
+    """
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        d, _v = with_draft(Path(td), "#AI/测试\n某测试对象\n\n结论句。")
+        content = d.read_text(encoding="utf-8")
+        check("无凭证时不复用", PB._reusable_gate(content) is None, "")
+
+        path = PB._gate_credential_path(content)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+        check("刚写入的凭证可复用", PB._reusable_gate(content) is not None, str(path))
+
+        old = time.time() - PB.GATE_REUSE_SECONDS - 5
+        os.utime(path, (old, old))
+        check("超时凭证不复用", PB._reusable_gate(content) is None, str(path))
+        path.unlink(missing_ok=True)
+
+
 if __name__ == "__main__":
     for fn in (test_success_chain, test_gate_blocks, test_validate_blocks,
                test_create_failure_no_retry, test_idempotent_reuse,
+               test_reuse_gate_skips_gate,
                test_verify_card_failure, test_dry_run, test_missing_draft,
                test_option_syntax,
                test_update_success, test_update_rename_blocked,
