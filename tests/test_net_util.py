@@ -26,11 +26,13 @@ COVERS = ("net_util", "flomo_client")
 import contextlib
 import http.server
 import importlib.util
+import io
 import os
 import socket
 import sys
 import threading
 import time
+import urllib.error
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent / "scripts"
@@ -115,6 +117,20 @@ class _Echo(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+class _Envoy503Opener:
+    """假装是「梯子挂了」的代理：一 open 就抛 Envoy 的 503（正文是网关原文）。"""
+
+    def __init__(self, url: str) -> None:
+        self._url = url
+
+    def open(self, req, timeout=None):
+        raise urllib.error.HTTPError(
+            self._url, 503, "Service Unavailable", {},
+            io.BytesIO(b"upstream connect error or disconnect/reset before headers. "
+                       b"reset reason: connection timeout"),
+        )
 
 
 def _serve(handler):
@@ -223,6 +239,25 @@ def run_request_cases(base: str):
         check("幂等请求确实走到了直连", _Echo.hits == 1, f"访问 {_Echo.hits} 次")
     finally:
         stop()
+
+    # 6) 梯子挂了：代理自己连不上上游，回 Envoy 的 503。请求没到过目标服务端，
+    #    换直连重发是安全的——写操作也一样，故 idempotent=False 也要切。
+    #    这里直接替掉 `_opener`：环境里本来就带真代理，用本地伪代理去覆盖会与它打架。
+    saved_opener = NU._opener
+
+    def _fake_opener(direct):
+        if direct:
+            return saved_opener(True)
+        return _Envoy503Opener(base)
+
+    NU._opener = _fake_opener
+    try:
+        reply = NU.request(base + "/", timeout=5, idempotent=False)
+        check("梯子挂了：写操作也切直连并成功", reply.status == 200, reply.status)
+        check("梯子挂了：通道说明点明是代理上游 503",
+              "代理上游 503" in reply.channel, reply.channel)
+    finally:
+        NU._opener = saved_opener
 
     # 5) 非法 via 属用法错，不该与通道失败混为一谈
     try:

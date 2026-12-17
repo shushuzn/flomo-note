@@ -75,6 +75,24 @@ def proxy_label() -> str:
     return "，".join(parts) if parts else "无"
 
 
+# 代理自己连不上上游时回的 503 原文（Envoy）。目标服务端的 503 正文里没有这段。
+_PROXY_GATEWAY_503_MARKS = (
+    "upstream connect error",
+    "reset reason: connection timeout",
+)
+
+
+def _is_proxy_gateway_503(exc: urllib.error.HTTPError) -> bool:
+    """这个 503 是否是「代理到上游不通」，而不是目标服务端拒了内容。"""
+    if exc.code != 503:
+        return False
+    try:
+        body = exc.read().decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001 —— 读不到正文就按「不是代理故障」处理（保守）
+        return False
+    return any(mark in body for mark in _PROXY_GATEWAY_503_MARKS)
+
+
 def request_maybe_sent(exc: BaseException) -> bool:
     """这次传输失败是否可能已经把请求送到了服务端（判据见模块注释）。"""
     reason = getattr(exc, "reason", exc)
@@ -156,7 +174,15 @@ def request(
                     # 「跳过」不写成「通过」：把原通道为何失败一并带出。
                     note = f"{label}；{tried[-1]}"
                 return Reply(body, resp.headers, resp.status, note)
-        except urllib.error.HTTPError:
+        except urllib.error.HTTPError as exc:
+            # 代理自己连不上上游时，回的是 Envoy 的 503（`upstream connect error or
+            # disconnect/reset before headers`）：请求**没到过目标服务端**，坏的是梯子。
+            # 这类 503 与「目标服务端拒了你的内容」长得一样，但处置相反——前者换直连
+            # 重发是安全的（写操作也一样，因为目标根本没收到），后者换通道只会埋掉原因。
+            # 判据取 Envoy 原文，不比状态码：目标服务端的 503 正文里不会有这段话。
+            if _is_proxy_gateway_503(exc) and not direct and index < len(plan) - 1:
+                tried.append(f"{label}不可用：代理上游 503（梯子挂了）")
+                continue
             raise
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             sent_last = request_maybe_sent(exc)
