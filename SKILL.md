@@ -193,7 +193,7 @@ description: Use when the user sends a link, asks to save an article, clip a web
 按 H14。
 
 ### 8. 自检
-`publish.py --draft <草稿> --verify <留痕>`，闸门（`sop_gate.py`）+ 质检全过才写云。
+`publish.py --draft <草稿> --verify <留痕>`，闸门（`sop_gate.py`）+ 质检全过才写云；退出码 9 = 网关 503 停手，勿重跑。
 
 ### 9. 写云
 `memo_create` 或 `memo_update`，写后回读（H11）。

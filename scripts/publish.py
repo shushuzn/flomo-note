@@ -65,6 +65,8 @@
      后两种（读不到概念名、确属改名）可显式加 --allow-rename 放行（批次里写清单第 4 段）
   7  草稿比原卡少了读数、或删出了词中间的断口（未写云）；确属有意重写加
      --allow-content-loss 放行
+  9  网关窗口故障（HTTP 503 / upstream connect error）：**本轮不得重跑**，
+     等网关自愈后用 flomo_client 单跑一次写，再用 verify_card 核对云端
 
 批量的退出码含义同上，但 2/3/6 若发生在预检阶段则**一张都没写**（6 也可能是预检时发现
 覆盖 id 抄错）；4/5/6/7 若发生在第 k 张写入时，则前 k−1 张已写入，输出里的 `[批次汇总]`
@@ -171,6 +173,29 @@ def _tail(text: str, n: int = 12) -> str:
 
 def _step(title: str) -> None:
     print(f"\n── {title}")
+
+
+# 网关窗口故障的判据：Envoy 在连不上游上游时会回 503，原文固定带
+# `upstream connect error or disconnect/reset before headers`。它与「卡有问题」的区别
+# 不在于错误文本多难看，而在于**同一份草稿、同一个 id 过一会儿就能一次过**——
+# 实测同一份 memo_update 在窗口内连续 503、窗口后 0.7 秒成功。窗口内每重跑一次
+# publish，就要重走一遍 ①②③ 的读回，一轮十分钟的耗时几乎全耗在这里。
+# 故遇到它就停手报状态，不重跑、不换通道、不改内容。
+_GATEWAY_MARKS = ("HTTP 503", "upstream connect error", "reset reason: connection timeout")
+
+
+def _is_gateway_503(*texts: str) -> bool:
+    blob = "\n".join(t or "" for t in texts)
+    return any(mark in blob for mark in _GATEWAY_MARKS)
+
+
+def _stop_on_gateway(texts: tuple[str, ...], where: str) -> int:
+    """网关 503 的统一出口：打印停手指引并返回 9（与内容/闸门失败区分开）。"""
+    print(f"[停手] {where}被网关拒绝（HTTP 503 / upstream connect error），本轮不得重跑："
+          f"\n  1. 这是网关窗口故障，不是卡或草稿的问题；重跑只会再走一遍读回，白耗几分钟"
+          f"\n  2. 等网关自愈（不必反复探测），再单独跑一次 flomo_client.py 的写入命令"
+          f"\n  3. 写完用 verify_card.py --id 回读核对，确认云端是这份正文再往下走", file=sys.stderr)
+    return 9
 
 
 def _cloud_json(out: str) -> dict:
@@ -733,6 +758,8 @@ def _read_target(run, memo_id: str, step_title: str, prefix: str = "") -> tuple[
         for stream in (out, err):
             if stream.strip():
                 print(_tail(stream), file=sys.stderr)
+        if _is_gateway_503(out, err):
+            return _stop_on_gateway((out, err), "目标卡确认"), "", False
         print("[失败] 读不到目标卡，未写云——确认 --update-id 指向的卡存在、网络正常",
               file=sys.stderr)
         return 6, "", False
@@ -934,6 +961,8 @@ def _create_card(run, body: str, prefix: str = "") -> tuple[int, str, bool]:
             print(_tail(out), file=sys.stderr)
         if err.strip():
             print(_tail(err), file=sys.stderr)
+        if _is_gateway_503(out, err):
+            return _stop_on_gateway((out, err), "建卡"), "", False
         print(
             "[失败] 建卡未成功（退出码非 0）。**禁止重发**——先人工核实云端是否已有该卡"
             "（可用 dedup.py 按概念名检索）再决定下一步",
@@ -974,6 +1003,8 @@ def _update_card(run, memo_id: str, body: str, prefix: str = "") -> tuple[int, s
         for stream in (out, err):
             if stream.strip():
                 print(_tail(stream), file=sys.stderr)
+        if _is_gateway_503(out, err):
+            return _stop_on_gateway((out, err), "覆盖更新"), "", False
         print("[失败] 覆盖更新未成功（退出码非 0）。客户端已做写后回读，先看上面的差异"
               "报告；要重试也得先确认云端当前是什么内容（覆盖写重发不会多出卡，但会盖掉"
               "别人刚改的东西）", file=sys.stderr)
@@ -1083,6 +1114,8 @@ def _run_gate(run, draft, verify, skip_web, update_id, allow_near, skip_reason, 
     if code != 0:
         if err.strip():
             print(_tail(err), file=sys.stderr)
+        if _is_gateway_503(out, err):
+            return _stop_on_gateway((out, err), "闸门读回")
         print("[失败] 闸门未过（退出码非 0），未写云——先按上面的失败项修卡", file=sys.stderr)
         return 2
     print("[通过] 闸门")

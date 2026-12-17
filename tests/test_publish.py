@@ -439,6 +439,38 @@ def test_update_failure_no_dup():
               "先确认云端当前是什么内容" in err, err)
 
 
+def test_gateway_503_stops_update():
+    """网关 503 与「草稿有问题」必须分开报：前者重跑只会再走一遍读回。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        PB.PAYLOAD = Path(tmp) / "payload.json"
+        draft, verify = with_draft(tmp)
+        exec_fn, calls = make_exec(
+            {("flomo_client.py", "memo_update"): (
+                1, "",
+                "[失败] 服务端拒绝本次调用（HTTP 503）—— 服务端原文：upstream connect error")})
+        code, _out, err = run(["--draft", str(draft), "--verify", str(verify),
+                               "--update-id", "ABC"], exec_fn)
+        check("网关 503：退出码 9", code == 9, code)
+        check("网关 503：只发一次写", tools(calls).count("memo_update") == 1, tools(calls))
+        check("网关 503：明说本轮不得重跑", "本轮不得重跑" in err, err)
+
+
+def test_gateway_503_stops_read():
+    """读目标卡撞 503 也是网关窗口故障，不能报成「id 抄错」。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        PB.PAYLOAD = Path(tmp) / "payload.json"
+        draft, verify = with_draft(tmp)
+        exec_fn, calls = make_exec(
+            {("flomo_client.py", "memo_batch_get"): (
+                1, "",
+                "[失败] 服务端拒绝本次调用（HTTP 503）—— 服务端原文：upstream connect error")})
+        code, _out, err = run(["--draft", str(draft), "--verify", str(verify),
+                               "--update-id", "ABC"], exec_fn)
+        check("读回 503：退出码 9", code == 9, code)
+        check("读回 503：不写云", "memo_update" not in tools(calls), tools(calls))
+        check("读回 503：不停在「id 抄错」上", "本轮不得重跑" in err, err)
+
+
 def test_allow_rename_without_update():
     exec_fn, calls = make_exec()
     code, _out, err = run(["--draft", "x.txt", "--allow-rename"], exec_fn)
@@ -1434,6 +1466,7 @@ if __name__ == "__main__":
                test_update_rename_allowed, test_update_target_missing,
                test_update_read_unparseable,
                test_update_read_failure, test_update_failure_no_dup,
+               test_gateway_503_stops_update, test_gateway_503_stops_read,
                test_allow_rename_without_update, test_update_dry_run,
                test_update_diff_reported, test_update_diff_unchanged,
                test_diff_truncated_and_large_delete,
