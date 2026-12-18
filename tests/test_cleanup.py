@@ -17,9 +17,12 @@
 
 COVERS = ("cleanup",)
 
+import contextlib
 import importlib.util
+import io
 import os
 import sys
+import tarfile
 import tempfile
 import time
 from pathlib import Path
@@ -63,6 +66,12 @@ def _fresh_sandbox():
     # 保留项：显式文件名
     (base / "arxiv_test.xml").write_text("keep", encoding="utf-8")
     return base, keep
+
+
+def _arc_members(path):
+    """读回归档顶层成员名，用来核对「哪些项进了包、哪些没进」。"""
+    with tarfile.open(path) as tf:
+        return {m.name for m in tf.getmembers()}
 
 
 def run_scan_pattern_cases():
@@ -228,6 +237,97 @@ def run_archive_cases():
     check("归档顶层条目齐全", not (want - have))
     check("目录展开后成员数 > 顶层数（旧断言会误报）", len(have) > len(want))
     check("归档成员名不含反斜杠", not any("\\" in n for n in have))
+
+
+def run_scratch_cases():
+    """纯 scratch / 超预算的候选：不打包、直接删，且仍要复核归零。
+
+    打包只是手段。若候选是 TMPDIR 形态的 scratch 或条目超预算，打包会把
+    收尾拖到超时，删除一步执行不到，`--verify` 就永远报残留——检查成了
+    死锁而不是保护。故这类项先识别、再直接删。
+    """
+    base = Path(tempfile.mkdtemp())
+    scratch = base / ".tmp"
+    scratch.mkdir()
+    for i in range(3):
+        d = scratch / f"tmp{i}"
+        d.mkdir()
+        (d / "x.txt").write_text("x", encoding="utf-8")
+    big = base / "bigdir"
+    big.mkdir()
+    for i in range(5):
+        (big / f"b{i}.txt").write_text("x", encoding="utf-8")
+    small = base / "keep_me.txt"
+    small.write_text("x", encoding="utf-8")
+
+    check("scratch 名（点开头）判为不归档", C.scratch_reason(scratch) == "TMPDIR 形态 scratch")
+    check("普通小目录仍走归档", C.scratch_reason(big) is None)
+
+    orig_max = C.ARCHIVE_MAX_ENTRIES
+    C.ARCHIVE_MAX_ENTRIES = 2
+    try:
+        check(f"条目超预算判为不归档（得 {C.scratch_reason(big)!r}）",
+              "超预算" in (C.scratch_reason(big) or ""))
+    finally:
+        C.ARCHIVE_MAX_ENTRIES = orig_max
+    check("超预算判定按条目先量再判，正常值下恢复为可归档",
+          C.scratch_reason(big) is None)
+
+    C.SCAN = [(base, ["*"])]
+    C.KEEP = {}
+    orig_stamp, orig_trash, orig_gate = C.STAMP_FILE, C.TRASH_DIR, C.GATE_DIR
+    C.STAMP_FILE = base / "stamp"
+    # 归档与凭证目录不能落在被扫的 base 里：它们一旦生成就成了新候选，
+    # 复核必然报「残留 1 个」（真实运行时二者在 `.workbuddy/` 下，不被扫）。
+    C.TRASH_DIR = Path(tempfile.mkdtemp()) / "trash"
+    C.GATE_DIR = Path(tempfile.mkdtemp()) / "gate"
+    old_argv = sys.argv
+    try:
+        # 第一轮：只有 scratch，无任何可归档项 → 不许生成空归档（空包只会
+        # 让 trash 数量收敛白转一圈）。
+        (big / "b0.txt").unlink()
+        C._force_remove(big)
+        C._force_remove(small)
+        check("前置：只剩 scratch 候选", [p.name for p in C.collect(0)] == [".tmp"])
+        buf = io.StringIO()
+        sys.argv = ["cleanup.py", "--keep-minutes", "0"]
+        try:
+            with contextlib.redirect_stdout(buf):
+                code = C.main() or 0
+        finally:
+            sys.argv = old_argv
+        out = buf.getvalue()
+        check(f"只有 scratch 时残留归零（退出码 {code}）", code == 0)
+        check("scratch 目录已不在", not scratch.exists())
+        check("全 scratch 时不生成归档",
+              not C.TRASH_DIR.exists() or not list(C.TRASH_DIR.glob("*.tar.gz")))
+        check("输出写明直接删、不归档", "直接删除、不归档" in out)
+
+        # 第二轮：混合候选 → scratch 直删，其余照旧打包，两条路都要走通。
+        again = base / ".tmp"
+        again.mkdir()
+        (again / "y.txt").write_text("x", encoding="utf-8")
+        plain = base / "plain.txt"
+        plain.write_text("x", encoding="utf-8")
+        C.STAMP_FILE.unlink()
+        buf2 = io.StringIO()
+        sys.argv = ["cleanup.py", "--keep-minutes", "0"]
+        try:
+            with contextlib.redirect_stdout(buf2):
+                code2 = C.main() or 0
+        finally:
+            sys.argv = old_argv
+        out2 = buf2.getvalue()
+        arcs = sorted(C.TRASH_DIR.glob("*.tar.gz")) if C.TRASH_DIR.exists() else []
+        check(f"混合候选：残留归零（退出码 {code2}）", code2 == 0)
+        check("混合候选：输出同时报出两路（直删与打包）",
+              "直接删除、不归档" in out2 and "已归档" in out2)
+        check("混合候选：scratch 直删、普通项照旧打包", not again.exists()
+              and not plain.exists() and len(arcs) == 1)
+        members = {Path(m).name for m in _arc_members(arcs[0])} if arcs else set()
+        check(f"混合候选：归档里只有普通项（得 {members}）", members == {"plain.txt"})
+    finally:
+        C.STAMP_FILE, C.TRASH_DIR, C.GATE_DIR = orig_stamp, orig_trash, orig_gate
 
 
 def run_prune_cases():
@@ -421,6 +521,7 @@ if __name__ == "__main__":
     run_verify_command_cases()
     run_arcname_cases()
     run_archive_cases()
+    run_scratch_cases()
     run_prune_cases()
     print("---")
     ok = all(RESULTS)

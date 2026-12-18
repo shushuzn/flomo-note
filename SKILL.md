@@ -333,7 +333,7 @@ description: Use when the user sends a link, asks to save an article, clip a web
 
 ### 素材、留痕与清理的边界
 - 当轮留痕按对象分组落 `_tmp/cards_<slug>/`：每张卡一份草稿加一份 `verify.json`，覆盖更新的另存被替换的旧卡全文。报告与关账都从这里取数，不凭记忆写。
-- **当次会话的原文、草稿、旧卡全文、请求 JSON 一律保留**（H24）；清理只清与近轮无关的历史（H27），按 `cleanup.py` 的列名 → 打包 → 断言 → 删除 → 复核五步走，`--verify` 与清理共用同一基准。
+- **当次会话的原文、草稿、旧卡全文、请求 JSON 一律保留**（H24）；清理只清与近轮无关的历史（H27），按 `cleanup.py` 列名→打包→断言→删→复核（纯 scratch 与超预算项直删），`--verify` 与清理共用同一基准。
 - 素材文件与卡片草稿不提交：`.mcp.json`（含 token）与 `_tmp/` 都不进版本库。
 - 判「该不该删」只看它是不是当轮素材；「反正云端有」不是删除理由——云端有正文，不等于本地这轮的取证链可以丢。
 
@@ -374,7 +374,7 @@ description: Use when the user sends a link, asks to save an article, clip a web
 ### 文档治理与轮次收尾（H25–H28）
 **H25 · 文档改动走独立流程。** 修订一律等用户指令；**commit 与 push 用同一次 `scripts/push_skill.sh "msg"` 完成，禁裸 `git commit`**，随后 `git ls-remote` 核对；禁手搓 git 命令。**推送前必须先过本地 CI**：`push_skill.sh` 自己跑 `scripts/run_ci.sh`，任一道红就中止，不提交、不推送；「本地全绿」只认该入口四道阶段（ruff / 离线回归 / mypy / pytest+覆盖率），只跑 `run_tests.sh` 不算。复盘建议的落点只能是云端卡片。
 **H26 · 笔记只在云端。** 本地不落盘任何卡片正文；`.mcp.json`（含 token）不提交。
-**H27 · 收尾强制清理（不等确认）。** 列名 → 打包 `.workbuddy/trash/` → 断言完整 → 删除 → 复核为 0，走 `scripts/cleanup.py`；`--verify` 与清理共用基准（`.workbuddy/.cleanup_run`）；不得删当轮素材（H24）。
+**H27 · 收尾强制清理（不等确认）。** 列名→打包 trash→断言→删除→复核为 0，走 `scripts/cleanup.py`；`--verify` 与清理共用基准（`.workbuddy/.cleanup_run`）；不得删当轮素材（H24）。
 **H28 · 文档禁写日期与事件，也禁写具体事例。** 理由只作抽象陈述：品牌名、型号、人名、真实卡名与 id、实测计数、某次事故经过都不进文档，换成「某产品」「某机构」「实测少量并发」这类占位；判据要能教会人做，不能靠读者先去回忆那次事故。`ENVIRONMENT.md` 只写「是什么」。已落到 `check_skill_docs.py`（日期 ERR、叙事词 WARN 全文档受扫；仅协议 / 版本常量行豁免，逐条打印 SKIP）。
 
 ### 写卡执行细则（H29–H34）

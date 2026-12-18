@@ -41,6 +41,12 @@ Windows 为 `%TEMP%`）。同时兼容历史遗留的 `D:\\tmp` —— 若该目
               `agi_*`），显式排除上述保留项
   - `.workbuddy/lb_out/`：`*_create.json`、`*_memo.txt`、`*.err`
 
+不归档的部分（直接删除）：
+  - TMPDIR 形态的 scratch 目录（`SCRATCH_NAMES`，如 `_tmp/.tmp`）
+  - 条目数或字节数超 `ARCHIVE_MAX_ENTRIES` / `ARCHIVE_MAX_BYTES` 的候选
+  这两类打包无留存价值，且打包本身可能把收尾拖到超时，导致删除一步
+  永远执行不到；`--verify` 与清理共用 `collect`，口径不变。
+
 保留策略（每轮清理后顺带执行，防无界增长）：
   - `.workbuddy/trash/` 只留最近 `ARCHIVE_KEEP` 个 `temp-cleanup-*.tar.gz`
   - `.sop_gate/` 删除修改时间超过 `GATE_CRED_MAX_AGE_HOURS` 的凭证
@@ -125,6 +131,15 @@ GATE_DIR = PROJECT_ROOT / ".sop_gate"
 ARCHIVE_KEEP = 10                    # trash 里保留最近多少个归档案
 GATE_CRED_MAX_AGE_HOURS = 24         # 凭证文件保留时长（凭证本身 6 小时失效）
 
+# 不归档、直接删的项（H27 的「打包」只针对有留存价值的残留）。
+# 一类是 TMPDIR 形态的 scratch：临时目录被指到 `_tmp/.tmp` 时，一次运行就在
+# 那里留下一个 mkdtemp 目录，长期堆到上万个；它只是运行时脚手架，归档无意义。
+# 另一类是体量超预算的目录树：打包本身就把收尾拖死（见下），留着只会让
+# 「残留 = 0」永远达不成，而归档也没人查。
+SCRATCH_NAMES = {".tmp"}
+ARCHIVE_MAX_ENTRIES = 2000           # 单个候选超过这个条目数就放弃归档
+ARCHIVE_MAX_BYTES = 100 * 1024 * 1024
+
 # 清理与复核的**基准时刻**必须跨进程共用（同 `collect` 的 now 参数在进程内共用的理由）。
 # 收尾固定是两步：先 `cleanup.py` 清理，再 `cleanup.py --verify` 复核。两步各取
 # `time.time()` 时，落在两次调用之间的文件会「清理时还在窗口内被跳过、复核时已出窗口
@@ -203,6 +218,42 @@ def collect(keep_minutes=None, skipped=None, now=None):
 
 def verify(keep_minutes=None, now=None):
     return collect(keep_minutes, now=now)
+
+
+def _tree_cost(p: Path, max_entries=ARCHIVE_MAX_ENTRIES):
+    """返回 (条目数, 字节数, 是否提前中止)；只读元数据，不读内容。"""
+    n = 0
+    size = 0
+    if p.is_dir() and not p.is_symlink():
+        for root, dirs, files in os.walk(p):
+            n += len(dirs) + len(files)
+            for name in files:
+                with suppress(OSError):
+                    size += os.lstat(os.path.join(root, name)).st_size
+            if n > max_entries:
+                return n, size, True
+        return n, size, False
+    with suppress(OSError):
+        size = p.lstat().st_size
+    return 1, size, False
+
+
+def scratch_reason(p: Path):
+    """该候选为何不归档、直接删；不属此类返回 None。
+
+    打包是 H27 的中间步骤，不是目的。遇到纯 scratch 或超预算的树，打包会把
+    整轮收尾拖到超时：条目过多时 `tarfile.add` 可能几十秒都走不完，收尾被
+    中断，删除一步根本没执行，于是 `--verify` 永远报残留。故先量条目数与
+    字节数，再决定是否打包，避免「先打包再发现太大」。
+    """
+    if p.name in SCRATCH_NAMES:
+        return "TMPDIR 形态 scratch"
+    n, size, cut = _tree_cost(p)
+    if cut or n > ARCHIVE_MAX_ENTRIES:
+        return f"条目数 {n}+ 超预算"
+    if size > ARCHIVE_MAX_BYTES:
+        return f"{size / 1048576:.0f}MB 超预算"
+    return None
 
 
 def prune(keep_archives=ARCHIVE_KEEP, cred_max_age_hours=GATE_CRED_MAX_AGE_HOURS,
@@ -342,9 +393,18 @@ def main():
 
     skipped = []
     candidates = collect(args.keep_minutes, skipped, now=run_time)
+    # 候选分两路：有留存价值的走「打包 → 断言 → 删除」，纯 scratch / 超预算的
+    # 直接删。后者不归档不违反 H27：归档是手段，残留归零才是那条规矩要的结果。
+    reasons = {p: scratch_reason(p) for p in candidates}
+    direct = [p for p in candidates if reasons[p]]
+    archivable = [p for p in candidates if not reasons[p]]
     print(f"[cleanup] 待清理 {len(candidates)} 个（近轮素材保留 {len(skipped)} 个）：")
     for p in candidates:
         print(f"  {p}")
+    if direct:
+        print(f"[cleanup] 其中 {len(direct)} 个直接删除、不归档（{len(archivable)} 个待打包）：")
+        for p in direct:
+            print(f"  {p}  ← {reasons[p]}")
 
     if args.dry_run:
         print("[cleanup] --dry-run，未删除")
@@ -357,21 +417,26 @@ def main():
         _report_prune(*prune(dry_run=False), dry_run=False)
         return
 
-    TRASH_DIR.mkdir(parents=True, exist_ok=True)
-    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-    archive = TRASH_DIR / f"temp-cleanup-{ts}.tar.gz"
+    members = 0
+    archive = None
+    if archivable:
+        TRASH_DIR.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+        archive = TRASH_DIR / f"temp-cleanup-{ts}.tar.gz"
 
-    want = {_arcname(p) for p in candidates}
-    with tarfile.open(archive, "w:gz") as tf:
-        for p in candidates:
-            tf.add(p, arcname=_arcname(p))
-    # 断言归档完整：每个候选的顶层条目都必须出现在归档中。
-    # （不能拿 len(getmembers()) 比候选数——目录会被展开成多个成员，那是必然不等。）
-    with tarfile.open(archive) as tf:
-        have = {m.name for m in tf.getmembers()}
+        want = {_arcname(p) for p in archivable}
+        with tarfile.open(archive, "w:gz") as tf:
+            for p in archivable:
+                tf.add(p, arcname=_arcname(p))
+        # 断言归档完整：每个候选的顶层条目都必须出现在归档中。
+        # （不能拿 len(getmembers()) 比候选数——目录会被展开成多个成员，那是必然不等。）
+        with tarfile.open(archive) as tf:
+            have = {m.name for m in tf.getmembers()}
         members = len(have)
-    missing = want - have
-    assert not missing, f"归档缺失 {len(missing)} 项：{sorted(missing)[:5]}"
+        missing = want - have
+        assert not missing, f"归档缺失 {len(missing)} 项：{sorted(missing)[:5]}"
+    else:
+        print("[cleanup] 候选均为纯 scratch / 超预算，本轮不生成归档")
 
     for p in candidates:
         _force_remove(p)
@@ -379,7 +444,10 @@ def main():
     left = verify(args.keep_minutes, now=run_time)
     assert len(left) == 0, f"复核失败，残留 {len(left)} 个"
     _write_stamp(run_time)
-    print(f"[cleanup] 已归档 {archive}（顶层 {members} 个），删除并复核残留 = 0，OK")
+    if archive is not None:
+        print(f"[cleanup] 已归档 {archive}（顶层 {members} 个），删除并复核残留 = 0，OK")
+    else:
+        print("[cleanup] 已删除并复核残留 = 0，OK（无归档）")
     _report_prune(*prune(dry_run=False), dry_run=False)
 
 
