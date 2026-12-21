@@ -683,6 +683,89 @@ def _check_post_card_mark(lines: list[str]) -> None:
         f"谁在任、谁任内被查（H36）")
 
 
+# 5.17) 职务卡写入被查人员案情 / 履历（ERR）：职务卡只记「谁在任、谁被查」，
+# 不把通报里的罪名、公诉节点与指控细节搬进来（H36：「不列该人履历」「口径停在涉嫌 / 正接受」）。
+# 事故来源：INC-0014。在「山西省人大常委会副主任」卡里加了两条「涉刑记录」「指控要点」，
+# 把该干部的履历与公诉指控整段搬进职务卡；旧检查只问「有没有标被查」，没查写进去的是什么。
+# 两层判据都只在「职务卡 + 干部人事素材」下生效——机构卡写通报进展是正常内容，不在此列：
+#   a) 要点标签本身是案情 / 履历栏目（涉刑记录、指控要点、履历…）；
+#   b) 正文出现罪名、司法节点或指控细节（受贿罪、提起公诉、数额特别巨大、非法收受…）。
+# 触发后同一句修法：删掉该条，在在任记录里给人名补「被查」状态与任期。
+POST_CARD_CASE_LABEL = re.compile(
+    r"^(?:涉刑记录|指控要点|案情|违纪事实|履历|简历|个人履历|公诉进展|审判进展)")
+POST_CARD_CASE_TEXT = re.compile(
+    r"(?:受贿|贪污|行贿|滥用职权|玩忽职守|徇私|巨额财产来源不明|利用影响力受贿)罪"
+    r"|提起公诉|批准逮捕|作出逮捕决定|移送检察机关|审查起诉|判处|获刑|有期徒刑"
+    r"|数额特别巨大|非法收受|谋取不正当利益|为他人谋取利益|职务上的便利")
+
+
+def _role_card_core(lines: list[str]) -> str | None:
+    """干部人事素材里的职务卡：返回去掉括号注记的概念名，不是则 None。"""
+    idx = concept_name_index(lines)
+    if idx is None:
+        return None
+    name = lines[idx].strip()
+    if not name or not _is_cadre_material(lines):
+        return None
+    core = re.sub(r"[（(].*?[)）]", "", name).strip()
+    if not any(t in core for t in ROLE_SUFFIX_TOKENS):
+        return None
+    return core
+
+
+def _check_post_card_case_detail(lines: list[str]) -> None:
+    """5.17) 职务卡写入被查人员案情 / 履历（ERR）：只记谁在任、谁被查（H36）。"""
+    core = _role_card_core(lines)
+    if core is None:
+        return
+    for ln in lines[2:]:
+        s = ln.strip()
+        if not s:
+            continue
+        body = s[2:].strip() if s.startswith(("- ", "• ")) else s
+        label = re.split(r"[：:]", body, maxsplit=1)[0].strip()
+        if s.startswith(("- ", "• ")) and POST_CARD_CASE_LABEL.match(label):
+            err(f"职务卡「{core}」写了「{label}」栏目：职务卡只记历任人员、任期与「在任 / 被查」"
+                f"状态，不列该人履历与案情细节（H36）——删掉这条，在在任记录里给人名补「被查」")
+            return
+        m = POST_CARD_CASE_TEXT.search(body)
+        if m:
+            err(f"职务卡「{core}」写了案情 / 履历细节（「{m.group(0)}」）：口径停在「涉嫌 / 正接受」，"
+                f"罪名、公诉进展与涉案金额留在通报里（H36）")
+            return
+
+
+# 5.18) 职务卡「在任记录」缺任期（ERR）：「按任期先后排列」就要求每条人员带任期年份（H36）。
+# 事故来源：INC-0014 同轮——被查者写成「岳普煜（党组成员、副主任，被查）」，没有任期，排不出先后，
+# 用户当场指出「在任记录任期呢」。判据：在任 / 历任行按分号切出的每条人员，须出现四位年份。
+POST_CARD_ROSTER_LABEL = re.compile(r"^(?:在任记录|历任人员|历任者|历任|任职记录|现任)")
+YEAR_IN_ENTRY = re.compile(r"(?:19|20)\d{2}\s*年")
+
+
+def _check_post_card_roster_years(lines: list[str]) -> None:
+    """5.18) 职务卡在任记录缺任期（ERR）：每条人员须带任期年份，按任期先后排列（H36）。"""
+    core = _role_card_core(lines)
+    if core is None:
+        return
+    for ln in lines[2:]:
+        s = ln.strip()
+        if not s.startswith(("- ", "• ")):
+            continue
+        body = s[2:].strip()
+        if not POST_CARD_ROSTER_LABEL.match(body):
+            continue
+        parts = re.split(r"[：:]", body, maxsplit=1)
+        if len(parts) < 2:
+            continue
+        for entry in re.split(r"[；;]", parts[1]):
+            entry = entry.strip()
+            if entry and not YEAR_IN_ENTRY.search(entry):
+                err(f"职务卡「{core}」的在任记录条目「{entry[:30]}」没有任期年份："
+                    f"历任人员按任期先后排列，每条都要带任期（如「2018 年任，2023 年卸任，被查」）"
+                    f"（H36）")
+                return
+
+
 def _check_carrier(lines: list[str]) -> None:
     """5.6) 卡片载体元信息（ERR/WARN）：截图 / 讲义 / 页码 / UP主 等取材交代，含概念名行的载体词提示。"""
     # 5.6) 卡片载体元信息检测（ERR）
@@ -1129,8 +1212,13 @@ _DATE_PREFIX = re.compile(
     r"(?:[-–—./]?\s*\d{1,2}\s*日?)?\s*[，,\s]*"
 )
 # 日期后面跟着的若是动作 / 版本描述，那是内容里的时点，不是署名。
+# 日期后面跟着任职动作（「某年任」「某年卸任」）说的是任期时点，
+# 不是「日期 + 名称」署名——职务卡的在任记录原样写任期，不能逼人改成别的写法。
+# 单字「任」加负向断言：后面紧跟汉字（任正非…）就不是动作，仍按署名判。
 _DATE_REMAINDER_OK = re.compile(
-    r"^(?:发布|上线|推出|生效|实施|修订|改版|版|赛季|财年|起|至今|以来|之前|之后|前后)"
+    r"^(?:发布|上线|推出|生效|实施|修订|改版|版|赛季|财年|起|至今|以来|之前|之后|前后"
+    r"|出任|任职|当选|卸任|离任|调任|转任|接任|履新|不再担任|届满"
+    r"|任(?![A-Za-z0-9\u4e00-\u9fff]))"
 )
 _ATTRIB_TAIL = re.compile(r"(?:测算|估算|统计|分析|披露|挖出|整理|盘点|实测)$")
 
@@ -1537,6 +1625,8 @@ def check(content: str | None) -> None:
     _check_quiz_context(content)          # 5.14) 题库 / 试卷语境
     _check_under_investigation_name(lines)  # 5.15) 被查干部以姓名为卡名
     _check_post_card_mark(lines)          # 5.16) 职务卡未标被查
+    _check_post_card_case_detail(lines)   # 5.17) 职务卡写入被查人员案情 / 履历
+    _check_post_card_roster_years(lines)  # 5.18) 职务卡在任记录缺任期
     _check_event_source(lines)            # 5.8) 事件来源信息
     _check_bracket_signature(lines)       # 5.11) 括号署名
     _check_template_echo(content, lines)  # 5.7) 模板前缀回显
