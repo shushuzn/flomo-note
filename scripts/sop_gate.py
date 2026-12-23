@@ -93,6 +93,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import round_ledger
 from cli_util import cli_entry
 from flomo_client import (
     BATCH_GET_MAX,
@@ -1215,7 +1216,7 @@ def _open_round_url() -> str:
     「卡有问题」），但会在 notes 里如实说明无法核对同源。
     """
     try:
-        data = json.loads(Path(".workbuddy/rounds.json").read_text(encoding="utf-8"))
+        data = json.loads(round_ledger.ledger_path().read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return ""
     rounds = data.get("rounds") if isinstance(data, dict) else data

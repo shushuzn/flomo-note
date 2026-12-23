@@ -461,6 +461,8 @@ class FlomoClient:
                 f"服务端原文：{body_txt[:300] or '（空响应体）'}",
                 status=e.code, body=body_txt,
             ) from None
+        except net_util.ResponseTooLarge as exc:
+            raise FlomoError(f"云端回包过大，已中止读取：{exc}") from None
         except net_util.TransportError as exc:
             raise CloudUnreachable(
                 f"云端不可达：{exc}（环境代理：{net_util.proxy_label()}）",

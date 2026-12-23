@@ -43,6 +43,8 @@ import importlib.util
 import json
 import re
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 _RESULTS = []
@@ -881,6 +883,37 @@ def run_missing_token():
     finally:
         C.load_token = orig
 
+def run_gate_concurrency_cases():
+    """多线程并发格式校验不能互相串 ERR/WARN；草稿文件名必须唯一。"""
+    valid = "#科技/机器人\n某测试概念名\n\n结论句。\n\n要点：\n- 要点一\n"
+    orig_check = C._vm.check
+
+    def slow_check(text):
+        time.sleep(0.01)
+        orig_check(text)
+
+    C._vm.check = slow_check
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for _ in range(5):
+                f_ok = pool.submit(C.CloudReader.check_card, valid)
+                f_bad = pool.submit(C.CloudReader.check_card, "")
+                ok_res, bad_res = f_ok.result(), f_bad.result()
+                check("并发校验：合法正文结果不被污染", ok_res["ok"] is True, ok_res["errors"])
+                check("并发校验：空正文结果不被污染", bad_res["ok"] is False, bad_res["errors"])
+    finally:
+        C._vm.check = orig_check
+
+    p1 = C._write_draft_file("gate", "甲")
+    p2 = C._write_draft_file("gate", "乙")
+    try:
+        check("闸门草稿文件名唯一", p1 != p2 and p1.read_text(encoding="utf-8") == "甲"
+              and p2.read_text(encoding="utf-8") == "乙", (str(p1), str(p2)))
+    finally:
+        p1.unlink(missing_ok=True)
+        p2.unlink(missing_ok=True)
+
+
 def run_structured_parse():
     """`_structured` 是回包解析的**唯一**出口策略：读不到给空字典，不许抛错。
 
@@ -916,6 +949,7 @@ def main():
     C.invalidate_cloud_read_caches = lambda: cache_calls.append(1)
     try:
         run_structured_parse()
+        run_gate_concurrency_cases()
         run_split()
         run_slim()
         run_limit_clamp()

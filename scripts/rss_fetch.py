@@ -117,7 +117,11 @@ def main(argv: list[str] | None = None) -> int:
     if positional:
         raise UsageError(f"不接受位置参数：{positional[0]}（用法见 --help）")
 
-    feeds = read_opml(opts["opml"])
+    try:
+        feeds = read_opml(opts["opml"])
+    except (ET.ParseError, OSError) as exc:
+        print(f"[失败] 读 OPML 失败（{opts['opml']}）：{exc}", file=sys.stderr)
+        return 1
     if not feeds:
         print(f"[失败] 没读到订阅源：{opts['opml']} 不存在或其中没有 xmlUrl",
               file=sys.stderr)
@@ -138,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[跳过] 上次拉取仅 {age:.1f} 小时前，不足 {opts['if_older_than']} 小时")
         return 0
     total_new = total_dup = 0
+    succeeded = 0
     failures: list[str] = []
     try:
         for feed in feeds:
@@ -148,9 +153,19 @@ def main(argv: list[str] | None = None) -> int:
                 failures.append(f"{feed}：{exc}")
                 continue
             added, dup = rss_store.add_items(conn, feed, items)
+            succeeded += 1
             total_new += added
             total_dup += dup
             print(f"[拉取] {feed} → 新增 {added}、重复 {dup}")
+
+        if succeeded == 0:
+            # 全部失败不是「成功拉了 0 条」：不推进 last_fetch（否则 --if-older-than
+            # 会跳过下一次真实拉取），也不清理旧条目（新货没进来先删库存是净损失）。
+            print(f"[失败] 全部 {len(feeds)} 个源抓取失败；未更新拉取时间、未清理旧条目",
+                  file=sys.stderr)
+            for line in failures:
+                print(f"  - {line}", file=sys.stderr)
+            return 1
 
         stat = rss_store.counts(conn)
         stamp = rss_store.record_fetch(conn)

@@ -62,11 +62,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
-import time
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -128,6 +129,20 @@ TAG_DEFAULT_LIMIT = 200
 EXCERPT_CHARS = 200
 # 流程闸门的执行时限（秒）：闸门内部要现查云端若干次，给足但不容无限等。
 GATE_TIMEOUT = 300
+# validate_memo 的 ERR/WARN 是模块级列表；控制台多线程并发校验时必须在同一把锁里
+# 「清空 → 校验 → 快照」，否则两个请求的结果会互相混入，误报/漏报格式闸门。
+_GATE_LOCK = threading.Lock()
+
+
+def _write_draft_file(kind: str, text: str) -> Path:
+    """在仓库根写一份唯一命名的闸门草稿/验证记录（前缀仍归 cleanup 回收）。"""
+    REPO_ROOT.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(
+        prefix=f"{DRAFT_PREFIX}_{kind}_", suffix=".txt", dir=str(REPO_ROOT)
+    )
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return Path(name)
 
 
 def _normalize(content: str) -> str:
@@ -649,10 +664,11 @@ class CloudReader:
 
         `errors` 非空即不得写云（ERR 阻断），`warnings` 只提示、不阻塞。
         """
-        _vm.ERR.clear()
-        _vm.WARN.clear()
-        _vm.check(content or "")
-        errs, warns = list(_vm.ERR), list(_vm.WARN)
+        with _GATE_LOCK:
+            _vm.ERR.clear()
+            _vm.WARN.clear()
+            _vm.check(content or "")
+            errs, warns = list(_vm.ERR), list(_vm.WARN)
         sig = memo_signature(content or "") or {}
         return {
             "ok": not errs,
@@ -665,10 +681,11 @@ class CloudReader:
     @staticmethod
     def gate_state(content: str) -> dict:
         """流程闸门凭证状态：只看现有凭证，不生成、不改动。"""
-        _vm.ERR.clear()
-        _vm.WARN.clear()
-        _vm.check_gate(content or "")
-        errs = list(_vm.ERR)
+        with _GATE_LOCK:
+            _vm.ERR.clear()
+            _vm.WARN.clear()
+            _vm.check_gate(content or "")
+            errs = list(_vm.ERR)
         return {"ok": not errs, "errors": errs}
 
     def run_gate(
@@ -690,17 +707,14 @@ class CloudReader:
         content = _normalize(content)
         if not content.strip():
             raise CloudError("卡片正文为空，无法跑流程闸门")
-        stamp = int(time.time() * 1000)
-        draft = REPO_ROOT / f"{DRAFT_PREFIX}_gate_{stamp}.txt"
-        draft.write_text(content, encoding="utf-8")
+        draft = _write_draft_file("gate", content)
         argv = [sys.executable, str(SCRIPT_DIR / "sop_gate.py"), "--memo", str(draft)]
         if skip_web:
             argv.append("--skip-web")
         elif verify:
             # 草稿与验证记录都走同一前缀，收尾清理按近轮窗口一并回收
-            vpath = REPO_ROOT / f"{DRAFT_PREFIX}_verify_{stamp}.txt"
             payload = json.dumps(verify, ensure_ascii=False, indent=2) if isinstance(verify, dict) else str(verify)
-            vpath.write_text(payload, encoding="utf-8")
+            vpath = _write_draft_file("verify", payload)
             argv += ["--verify", str(vpath)]
         if anchor_id:
             argv += ["--anchor-id", anchor_id]

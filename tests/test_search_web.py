@@ -294,6 +294,17 @@ def test_min_hits():
           "显式要求 2 个时应判不可信")
 
 
+def test_charset_decode():
+    """GBK 搜索页要按 charset 解码，不能一律 utf-8 replace 后把中文判成未命中。"""
+    body = "非改居是什么意思".encode("gbk")
+    check("响应头 charset=gbk 正确解码",
+          SW._decode_page(body, "text/html; charset=gbk") == "非改居是什么意思")
+    html_body = ('<html><head><meta charset="gbk"></head><body>非改居</body></html>')
+    check("meta charset 正确解码",
+          "非改居" in SW._decode_page(html_body.encode("gbk"), "text/html"))
+    check("无 charset 仍按 utf-8 解码", SW._decode_page("中文".encode()) == "中文")
+
+
 def main():
     test_tokens()
     test_junk_is_rejected()
@@ -306,6 +317,7 @@ def main():
     test_fallback_engine()
     test_all_rejected()
     test_transport_split()
+    test_charset_decode()
     test_min_hits()
     bad = RESULTS.count(False)
     print(f"\n{len(RESULTS)} 项断言，{len(RESULTS) - bad} 通过，{bad} 失败")

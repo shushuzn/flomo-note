@@ -32,6 +32,9 @@ import urllib.request
 from typing import Any, NamedTuple
 
 VIA_CHOICES = ("auto", "proxy", "direct")
+# 单次响应体读取上限（默认 16MB）：页面、RSS、云端回包都远小于此；超限立即
+# 停止读取，避免一个超大响应把进程内存吃满。调用方可用 max_bytes=None 显式关闭。
+DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 # 「确定未发出」的传输失败：发生在建立连接之前，服务端不可能收到请求体。
 _UNSENT_ERRORS = (ConnectionRefusedError, socket.gaierror)
@@ -53,6 +56,10 @@ class TransportError(RuntimeError):
     def __init__(self, message: str, *, request_sent: bool) -> None:
         super().__init__(message)
         self.request_sent = bool(request_sent)
+
+
+class ResponseTooLarge(RuntimeError):
+    """响应体超过读取上限：按失败处理，不把海量数据读进内存。"""
 
 
 class Reply(NamedTuple):
@@ -87,7 +94,7 @@ def _is_proxy_gateway_503(exc: urllib.error.HTTPError) -> bool:
     if exc.code != 503:
         return False
     try:
-        body = exc.read().decode("utf-8", "replace")
+        body = exc.read(4096).decode("utf-8", "replace")
     except Exception:  # noqa: BLE001 —— 读不到正文就按「不是代理故障」处理（保守）
         return False
     return any(mark in body for mark in _PROXY_GATEWAY_503_MARKS)
@@ -135,6 +142,7 @@ def request(
     timeout: float = 30.0,
     via: str = "auto",
     idempotent: bool = True,
+    max_bytes: int | None = DEFAULT_MAX_RESPONSE_BYTES,
 ) -> Reply:
     """发一次 HTTP 请求，返回 `Reply`（正文、响应头、状态码、实际通道）。
 
@@ -153,6 +161,8 @@ def request(
     """
     if via not in VIA_CHOICES:
         raise ValueError(f"via 只能是 {'/'.join(VIA_CHOICES)}，收到 {via!r}")
+    if max_bytes is not None and max_bytes < 0:
+        raise ValueError(f"max_bytes 不能为负：{max_bytes}")
     plan = [False, True] if via == "auto" else [via == "direct"]
     tried: list[str] = []
     sent_last = False
@@ -168,7 +178,25 @@ def request(
         )
         try:
             with _opener(direct).open(req, timeout=timeout) as resp:
-                body = resp.read()
+                chunks: list[bytes] = []
+                total = 0
+                while True:
+                    if max_bytes is None:
+                        chunk = resp.read(65536)
+                    else:
+                        remaining = max_bytes + 1 - total
+                        if remaining <= 0:
+                            break
+                        chunk = resp.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+                    if max_bytes is not None and total > max_bytes:
+                        raise ResponseTooLarge(
+                            f"响应体超过上限 {max_bytes} 字节（已读到 {total} 字节）"
+                        )
+                body = b"".join(chunks)
                 note = label
                 if tried:
                     # 「跳过」不写成「通过」：把原通道为何失败一并带出。

@@ -11,6 +11,11 @@
 - `cleanup` 显式保留 `_tmp/retire_backup/`，退场原文备份不再在近轮窗口外被归档并按保留上限淘汰。
 - 控制台 POST 请求体设 8MB 上限，超限流式丢弃后返回 413，避免局域网客户端用超大 `Content-Length` 耗尽内存；`_drain_body` 改为分块读取。
 - 远端 SSH 抓取改用 `RejectPolicy` 并加载系统/配置 `known_hosts`；SNI 抓取恢复对 SNI 主机名的默认 TLS 证书校验，chunked/Content-Length 截断响应直接失败且不落盘。
+- `net_util.request` 默认限制单次响应体 16MB（超限抛 `ResponseTooLarge`，不把海量响应读进内存）；抓取、搜索、云端客户端识别该异常，gzip 解压也设上限并容忍截断压缩包。
+- `sop_gate` 读取开放轮次 URL 改走 `round_ledger.ledger_path()`，兼容 `FLOMO_ROUND_LEDGER` 且不依赖当前工作目录，避免素材同源校验失效。
+- `rss_batch done all` 只标记抓取成功的条目，抓取失败（`fetched=false`）保持未读并在显式点名时拒绝标记；`rss_fetch` 全部源失败时不再推进 `last_fetch`、不清理旧条目并按失败退出。
+- `console_cloud` 对模块级 `validate_memo` 状态加锁，避免多线程控制台请求互相污染格式检查结果；闸门草稿改用唯一临时文件名，防并发覆盖。
+- 搜索页按响应头/meta 的 charset 解码（含 GBK 回退）；`rss_fetch` 坏 OPML 给出清晰错误而非 traceback；移除 `dedup` 重复不可达参数检查。
 
 ## v1.3.34
 

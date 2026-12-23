@@ -59,6 +59,7 @@ class BatchTest(unittest.TestCase):
         self.manifest = Path(self.tmp) / "manifest.json"
         self.pulls = 0
         self.fetch_ok = True
+        self.fail_links = set()
         self._orig_run = RB._run
         self._orig_fetch = RB._fetch_once
         RB._run = self._fake_run
@@ -75,7 +76,7 @@ class BatchTest(unittest.TestCase):
         return 0, "[入库] 合计新增 0、重复 0\n[清理] 删除 0 条\n", ""
 
     def _fake_fetch(self, url):
-        if not self.fetch_ok:
+        if not self.fetch_ok or url in self.fail_links:
             return False, "", "连接失败"
         local = Path(self.tmp) / f"article_{abs(hash(url)) % 99999}.txt"
         local.write_text("正文", encoding="utf-8")
@@ -191,6 +192,26 @@ class BatchTest(unittest.TestCase):
         counts = rss_store.counts(self.conn)
         check("all 标记整批", counts["read"] == 3 and counts["unread"] == 0, counts)
 
+    def test_done_all_skips_failed_fetch(self):
+        self._add("http://a/1")
+        self._add("http://a/2")
+        self.fail_links = {"http://a/1"}
+        code, _out, _err = self._prepare("--size", "2", "--no-fetch")
+        check("有一条抓取失败时 prepare 非 0", code != 0, code)
+        data = json.loads(self.manifest.read_text(encoding="utf-8"))
+        failed = next(i for i in data["items"] if i["fetched"] is False)
+        code2, _out2, err2 = self._done("all")
+        counts = rss_store.counts(self.conn)
+        check("done all 只标记抓取成功的条目",
+              counts["read"] == 1 and counts["unread"] == 1, counts)
+        check("done all 有失败条目时返回非 0 并提示", code2 != 0 and "抓取失败" in err2,
+              f"{code2} {err2[:120]}")
+        code3, _out3, err3 = self._done(str(failed["n"]))
+        counts3 = rss_store.counts(self.conn)
+        check("显式标记 fetched=false 条目被拒绝",
+              code3 != 0 and counts3["unread"] == 1 and "不能标记已读" in err3,
+              f"{code3} {counts3} {err3[:120]}")
+
     def test_done_accepts_link_as_key(self):
         self._add("http://a/7")
         self._prepare("--size", "1", "--no-fetch")
@@ -205,9 +226,12 @@ class BatchTest(unittest.TestCase):
         check("未知编号报错", code != 0 and "找不到" in err, err[:160])
 
     def test_done_without_manifest_fails(self):
-        code, _out, err = RB.main(["done", "all", "--db", str(self.db_path),
-                                   "--manifest", str(Path(self.tmp) / "nope.json")])
-        check("manifest 缺失报错", code != 0 and "不存在" in err, err[:160])
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = RB.main(["done", "all", "--db", str(self.db_path),
+                            "--manifest", str(Path(self.tmp) / "nope.json")])
+        check("manifest 缺失报错", code != 0 and "不存在" in err.getvalue(),
+              err.getvalue()[:160])
 
     def test_missing_subcommand_fails(self):
         raised = False
@@ -220,8 +244,8 @@ class BatchTest(unittest.TestCase):
 
 def main():
     suite = unittest.TestLoader().loadTestsFromTestCase(BatchTest)
-    unittest.TextTestRunner(verbosity=0).run(suite)
-    ok = all(RESULTS)
+    result = unittest.TextTestRunner(verbosity=0).run(suite)
+    ok = all(RESULTS) and result.wasSuccessful()
     print(f"\n{'全部通过' if ok else '存在失败'}（{len(RESULTS)} 项）")
     return 0 if ok else 1
 

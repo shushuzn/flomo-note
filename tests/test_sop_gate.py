@@ -13,6 +13,7 @@ COVERS = ("sop_gate", "validate_memo",)
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import sys
 import tempfile
@@ -1283,6 +1284,26 @@ def run_cache_cases():
     RESULTS.append(("缓存键含查询参数与页数", "科技/机器人" in key and '"n": 2' in key))
 
 
+def run_open_round_url_cases():
+    """素材 URL 从 round_ledger 的当前账本路径取（支持 FLOMO_ROUND_LEDGER，不依赖 cwd）。"""
+    old = os.environ.get("FLOMO_ROUND_LEDGER")
+    path = Path(tempfile.mkdtemp(prefix="sop_ledger_")) / "rounds.json"
+    path.write_text(json.dumps({"rounds": [
+        {"url": "https://example.com/closed", "closed_at": "closed-sentinel"},
+        {"url": "https://example.com/open", "closed_at": None},
+    ]}), encoding="utf-8")
+    try:
+        os.environ["FLOMO_ROUND_LEDGER"] = str(path)
+        check("_open_round_url 读取环境变量指定的账本",
+              GATE._open_round_url() == "https://example.com/open",
+              GATE._open_round_url())
+    finally:
+        if old is None:
+            os.environ.pop("FLOMO_ROUND_LEDGER", None)
+        else:
+            os.environ["FLOMO_ROUND_LEDGER"] = old
+
+
 if __name__ == "__main__":
     run_signature_cases()
     run_gate_check_cases()
@@ -1303,6 +1324,7 @@ if __name__ == "__main__":
     run_fetch_memos_cases()
     run_cache_cases()
     run_leaf_index_cases()
+    run_open_round_url_cases()
     print("---")
     print("全部通过" if all(RESULTS) else "存在失败用例")
     sys.exit(0 if all(RESULTS) else 1)

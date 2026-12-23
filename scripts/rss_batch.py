@@ -182,36 +182,57 @@ def done(opts: dict, keys: list[str]) -> int:
     except json.JSONDecodeError as exc:
         print(f"[失败] manifest 不是合法 JSON：{exc}", file=sys.stderr)
         return 1
+    if not isinstance(manifest, dict):
+        print("[失败] manifest 顶层须是 JSON 对象", file=sys.stderr)
+        return 1
     items = manifest.get("items") or []
-    if not items:
+    if not isinstance(items, list) or not items:
         print("[失败] manifest 里没有条目", file=sys.stderr)
         return 1
 
+    failed = [i for i in items if isinstance(i, dict) and i.get("fetched") is False]
+    failed_keys = {str(i.get("n")) for i in failed} | {
+        str(i.get("link")) for i in failed if i.get("link")
+    }
+    partial = False
     if keys == ["all"]:
-        picked = items
+        # `all` 只覆盖本轮真正抓到正文的条目；抓取失败的留在未读里，等下次再判。
+        picked = [i for i in items if not (isinstance(i, dict) and i.get("fetched") is False)]
+        partial = bool(failed)
+        if not picked:
+            print("[失败] manifest 里没有抓取成功的条目可标记；失败条目保持未读",
+                  file=sys.stderr)
+            return 1
     else:
         picked = []
+        blocked: list[str] = []
         for key in keys:
-            hit = [i for i in items if str(i.get("n")) == key or i.get("link") == key]
+            if key in failed_keys:
+                blocked.append(key)
+                continue
+            hit = [i for i in items if isinstance(i, dict)
+                   and (str(i.get("n")) == key or i.get("link") == key)]
             if not hit:
                 print(f"[失败] manifest 里找不到：{key}", file=sys.stderr)
                 return 1
             picked.append(hit[0])
+        if blocked:
+            print(f"[失败] 这些条目抓取失败（fetched=false），不能标记已读："
+                  f"{', '.join(blocked)}；留在未读里下次重试", file=sys.stderr)
+            return 1
 
     conn = rss_store.connect(opts["db"])
     try:
-        links = [item["link"] for item in picked]
-        hit, miss = rss_store.mark_read(conn, links)
+        links = [item["link"] for item in picked if item.get("link")]
+        marked, missing = rss_store.mark_read(conn, links)
+        counts = rss_store.counts(conn)
     finally:
         conn.close()
-    print(f"[标记] 已读 {len(hit)} 条" + (f"；未找到 {len(miss)} 条" if miss else ""))
-    stat = rss_store.connect(opts["db"])
-    try:
-        counts = rss_store.counts(stat)
-    finally:
-        stat.close()
+    print(f"[标记] 已读 {len(marked)} 条" + (f"；未找到 {len(missing)} 条" if missing else ""))
+    if partial:
+        print(f"[告警] {len(failed)} 条抓取失败未标记，仍留在未读队列", file=sys.stderr)
     print(f"[库存] 共 {counts['total']} 条，未读 {counts['unread']}")
-    return 1 if miss else 0
+    return 2 if partial else (1 if missing else 0)
 
 
 def main(argv: list[str] | None = None) -> int:

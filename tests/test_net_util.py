@@ -356,6 +356,39 @@ class _UaEcho(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class _BigBody(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"x" * 100
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def _limit_cases():
+    url, stop = _serve(_BigBody)
+    try:
+        try:
+            NU.request(url, timeout=10, max_bytes=10)
+            raised = None
+        except NU.ResponseTooLarge as exc:
+            raised = exc
+        check("响应体超限时停止读取并抛 ResponseTooLarge", raised is not None, raised)
+        ok_reply = NU.request(url, timeout=10, max_bytes=100)
+        check("响应体在上限内正常返回", len(ok_reply.body) == 100, len(ok_reply.body))
+        try:
+            NU.request(url, timeout=10, max_bytes=-1)
+            neg_ok = False
+        except ValueError:
+            neg_ok = True
+        check("负的 max_bytes 属用法错误", neg_ok)
+    finally:
+        stop()
+
+
 def _ua_cases():
     url, stop = _serve(_UaEcho)
     try:
@@ -387,6 +420,7 @@ def main():
         stop()
     run_client_cases()
     _ua_cases()
+    _limit_cases()
     print("---")
     ok = all(RESULTS)
     print(f"{'全部通过' if ok else '存在失败用例'}（{len(RESULTS)} 项）")

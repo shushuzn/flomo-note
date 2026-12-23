@@ -54,6 +54,13 @@ def test_decode():
     raw = "中文编码测试".encode("gb18030")
     out = FA.decode_html(raw, "")
     check("decode：无 charset 时回退 gb18030", out == "中文编码测试", repr(out))
+    # 截断的 gzip 不得把抓取路径抛崩；只是解压失败后退回按原文处理
+    try:
+        FA.decode_html(b"\x1f\x8b\x08\x00broken", "text/html; charset=utf-8")
+        bad_gzip_ok = True
+    except Exception:  # noqa: BLE001
+        bad_gzip_ok = False
+    check("decode：截断 gzip 不抛异常", bad_gzip_ok)
     out = FA.decode_html(b"<p>hello</p>", "text/html; charset=utf-8")
     check("decode：按 Content-Type 解 UTF-8", "hello" in out, repr(out))
 

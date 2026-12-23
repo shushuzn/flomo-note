@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import gzip
 import html as html_mod
+import io
 import re
 import sys
 import urllib.error
@@ -51,14 +52,14 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from contextlib import suppress
-
 import net_util
 import round_ledger
 from cli_util import Opt, UsageError, cli_entry, force_utf8, parse_options
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MIN_CHARS = 300
+# gzip 响应解压上限：压缩包本身已受 16MB 响应上限约束，解压后再设一道防线。
+MAX_GZIP_BYTES = 24 * 1024 * 1024
 
 _OPTS = [
     Opt("--out", "out", default=None),
@@ -257,8 +258,16 @@ def decode_html(body: bytes, content_type: str = "") -> str:
     （cnBeta 一类老站常见），整页中文变乱码，且乱码文本还能"抽得出"正文。
     """
     if body[:2] == b"\x1f\x8b":  # 少数服务器无视 Accept-Encoding: identity
-        with suppress(OSError):
-            body = gzip.decompress(body)
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(body)) as gz:
+                unpacked = gz.read(MAX_GZIP_BYTES + 1)
+            if len(unpacked) > MAX_GZIP_BYTES:
+                raise ValueError(f"gzip 解压后超过上限 {MAX_GZIP_BYTES} 字节")
+            body = unpacked
+        except (OSError, EOFError):
+            # 截断/损坏的 gzip 不能直接抛 EOFError 让抓取崩掉；退回按原文解码，
+            # 正文抽取判定会把它当成无效内容处理。
+            pass
     m = re.search(r"charset=([\w-]+)", content_type or "", re.I)
     if m:
         try:
@@ -538,6 +547,8 @@ def fetch(url: str, timeout: float = 30.0, via: str = "auto",
         raise FetchError(
             f"HTTP {exc.code}（服务器已响应，不是通道问题）"
         ) from exc
+    except net_util.ResponseTooLarge as exc:
+        raise FetchError(f"页面响应过大：{exc}") from exc
     except net_util.TransportError as exc:
         # 本机出网整条断掉（代理隧道 504、直连 Network unreachable）时，403 分支永远
         # 走不到，远端通道就成了摆设——实测纽约时报这一篇正是这种形态：代理 CONNECT
@@ -546,7 +557,10 @@ def fetch(url: str, timeout: float = 30.0, via: str = "auto",
             return _via_server(url, timeout, f"本机出网不可用（{exc}）")
         raise FetchError(str(exc)) from exc
     ctype = reply.headers.get("Content-Type", "")
-    text = decode_html(reply.body, ctype)
+    try:
+        text = decode_html(reply.body, ctype)
+    except ValueError as exc:
+        raise FetchError(f"页面解码失败：{exc}") from exc
     if is_wechat_captcha(text):
         # 微信会按出口 IP 判风险：环境代理偶尔拿到验证码页，同一 URL 直连却正常。
         # auto 模式因此再直连一次；proxy/direct 是用户显式指定，不擅自换出口。
@@ -557,10 +571,15 @@ def fetch(url: str, timeout: float = 30.0, via: str = "auto",
                 raise FetchError(
                     f"微信验证码（回退直连时 HTTP {exc.code}）"
                 ) from exc
+            except net_util.ResponseTooLarge as exc:
+                raise FetchError(f"微信验证码（回退直连响应过大：{exc}）") from exc
             except net_util.TransportError as exc:
                 raise FetchError(f"微信验证码（回退直连失败：{exc}）") from exc
             ctype = reply.headers.get("Content-Type", "")
-            text = decode_html(reply.body, ctype)
+            try:
+                text = decode_html(reply.body, ctype)
+            except ValueError as exc:
+                raise FetchError(f"微信验证码回退直连后解码失败：{exc}") from exc
             if is_wechat_captcha(text):
                 raise FetchError(
                     "微信文章被验证码拦截：直连仍需验证；请改用 mp.weixin.qq.com/s/ 直链，"

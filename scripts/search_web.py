@@ -252,12 +252,37 @@ ENGINES = {
 }
 
 
+def _decode_page(body: bytes, content_type: str = "") -> str:
+    """按响应头 charset → meta charset → utf-8 → gb18030 解码搜索页。
+
+    搜狗/百度部分页面仍回 GBK；一律 utf-8 replace 会把中文标题和摘要变乱码，
+    相关性判定随之把所有词块都判成未命中，表现为「引擎结果全不可信」。
+    """
+    m = re.search(r"charset=([\w-]+)", content_type or "", re.I)
+    if m:
+        try:
+            return body.decode(m.group(1), "replace")
+        except LookupError:
+            pass
+    head = body[:4096].decode("ascii", "ignore")
+    m = re.search(r"<meta[^>]+charset=[\"']?([\w-]+)", head, re.I)
+    if m:
+        try:
+            return body.decode(m.group(1), "replace")
+        except LookupError:
+            pass
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError:
+        return body.decode("gb18030", "replace")
+
+
 def _fetch(url: str, timeout: float, via: str) -> str:
     """默认取页通道：与抓取、写云共用 `net_util`，代理端口由它自己读环境变量。"""
     reply = net_util.request(
         url, headers={"User-Agent": net_util.user_agent()}, timeout=timeout, via=via
     )
-    return reply.body.decode("utf-8", errors="replace")
+    return _decode_page(reply.body, reply.headers.get("Content-Type", ""))
 
 
 def run_search(query: str, *, engines=DEFAULT_ENGINES, min_hits=DEFAULT_MIN_HITS,
@@ -273,7 +298,7 @@ def run_search(query: str, *, engines=DEFAULT_ENGINES, min_hits=DEFAULT_MIN_HITS
         url = builder(query)
         try:
             html = fetcher(engine, url)
-        except net_util.TransportError as exc:
+        except (net_util.TransportError, net_util.ResponseTooLarge) as exc:
             # 通道不可用与「结果不可信」分开报：前者换网络，后者换引擎或换查询词。
             rejected.append({"engine": engine, "reason": f"通道不可用：{exc}",
                              "search_url": url, "count": 0})

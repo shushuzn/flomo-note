@@ -6,15 +6,19 @@
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import sys
 import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import rss_fetch
+import rss_store
 
 COVERS = ("rss_fetch",)
 
@@ -105,6 +109,54 @@ class OpmlTest(unittest.TestCase):
 
     def test_missing_file_returns_empty(self) -> None:
         self.assertEqual(rss_fetch.read_opml(os.path.join(self.dir, "nope.opml")), [])
+
+
+class FetchMainTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.mkdtemp(prefix="rss_fetch_main_")
+        self.opml = Path(self.dir) / "feeds.opml"
+        self.db = Path(self.dir) / "feeds.db"
+        self.opml.write_text(
+            '<?xml version="1.0"?><opml version="1.0"><body>'
+            '<outline type="rss" xmlUrl="http://a/feed"/></body></opml>',
+            encoding="utf-8",
+        )
+        self._orig_request = rss_fetch.net_util.request
+
+    def tearDown(self) -> None:
+        rss_fetch.net_util.request = self._orig_request
+
+    def _run(self, *extra: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = rss_fetch.main(["--opml", str(self.opml), "--db", str(self.db), *extra])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_all_feeds_fail_does_not_advance_last_fetch_or_gc(self) -> None:
+        conn = rss_store.connect(self.db)
+        rss_store.add_items(conn, "http://a/feed", [{"title": "旧未读", "link": "http://a/1"}])
+        old = (datetime.now(UTC) - timedelta(days=10)).isoformat(timespec="seconds")
+        conn.execute("UPDATE items SET fetched_at=?", (old,))
+        conn.commit()
+        conn.close()
+        rss_fetch.net_util.request = lambda *a, **k: (_ for _ in ()).throw(
+            OSError("连接失败")
+        )
+        code, _out, err = self._run()
+        self.assertEqual(code, 1)
+        conn = rss_store.connect(self.db)
+        try:
+            self.assertIsNone(rss_store.last_fetch(conn))
+            self.assertEqual(rss_store.counts(conn)["total"], 1)
+        finally:
+            conn.close()
+        self.assertIn("未更新拉取时间", err)
+
+    def test_malformed_opml_reports_clean_error(self) -> None:
+        self.opml.write_text("<not xml", encoding="utf-8")
+        code, _out, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertIn("OPML", err)
 
 
 if __name__ == "__main__":
