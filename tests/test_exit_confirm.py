@@ -237,6 +237,9 @@ try:
     check("建卡关账缺 --objects 被拦（对象清单不许跳过）",
           pub_rc == 1 and "--objects" in pub_err,
           f"rc={pub_rc}, err={pub_err[:160]!r}")
+    help_rc, help_out, _help_err = run(["--help"])
+    check("--objects 帮助标明所有模式必填",
+          help_rc == 0 and "所有模式必填" in help_out, help_out[:200])
     pub_rc, pub_out, pub_err = run(["--url", URL, "--objects", "对象甲,对象乙",
                                    "--published", "MjY0MDk0NDkw,MjY0MDk0NTEy",
                                    "--bodies", "none"])

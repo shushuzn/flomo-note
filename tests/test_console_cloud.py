@@ -910,21 +910,29 @@ def run_structured_parse():
     check("memos 解析失败在本层转 CloudError", got == "CloudError", got)
 
 def main():
-    run_structured_parse()
-    run_split()
-    run_slim()
-    run_limit_clamp()
-    run_whitelist()
-    run_reads()
-    run_search_conditions()
-    run_batch_and_related()
-    run_tags_and_texts()
-    run_catalog()
-    run_read_tool_entry()
-    run_tag_rename()
-    run_write_paths()
-    run_failure_and_secrecy()
-    run_missing_token()
+    # 测试里只记录清理动作，不去碰真实 .workbuddy 读缓存。
+    cache_calls = []
+    orig_invalidate = C.invalidate_cloud_read_caches
+    C.invalidate_cloud_read_caches = lambda: cache_calls.append(1)
+    try:
+        run_structured_parse()
+        run_split()
+        run_slim()
+        run_limit_clamp()
+        run_whitelist()
+        run_reads()
+        run_search_conditions()
+        run_batch_and_related()
+        run_tags_and_texts()
+        run_catalog()
+        run_read_tool_entry()
+        run_tag_rename()
+        run_write_paths()
+        run_failure_and_secrecy()
+        run_missing_token()
+    finally:
+        C.invalidate_cloud_read_caches = orig_invalidate
+    check("写云成功路径触发统一读缓存清理", len(cache_calls) > 0, len(cache_calls))
     print("---")
     ok = all(_RESULTS)
     print(f"{len(_RESULTS)} 项断言，" + ("全部通过" if ok else "存在失败用例"))

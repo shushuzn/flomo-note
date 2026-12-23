@@ -2,7 +2,8 @@
 # run_tests.sh — 一键跑完全部离线回归用例（维护约定）。
 #
 # 改动脚本后须跑其配套用例，逐个手跑既重复又易漏。本脚本把 tests/test_*.py
-# 全部串起来，并一并跑技能文档内容纪律自检（scripts/check_skill_docs.py）；任一失败即非 0 退出。
+# 全部串起来（技能文档纪律自检由 test_repo_docs.py 作为普通用例执行，
+# 保证 `pytest -q` 与这里跑同一批检查）；任一失败即非 0 退出。
 # 用例全部离线（不联网），可随时安全重跑。
 #
 # 工具在 scripts/，用例在 tests/：判据是「它是不是交付物」——用例不进任何流程，
@@ -90,7 +91,6 @@ run_one() {
   fi
 }
 
-run_one "check_skill_docs.py" "$PY" scripts/check_skill_docs.py
 for t in tests/test_*.py; do
   run_one "$(basename "$t")" "$PY" "$t"
 done

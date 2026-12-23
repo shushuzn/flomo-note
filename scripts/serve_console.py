@@ -54,6 +54,7 @@ from console_data import collect_all
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WEB_ROOT = REPO_ROOT / "web"
 DEFAULT_PORT = 8787
+MAX_BODY_BYTES = 8 * 1024 * 1024
 
 # 进程级单例：复用与云端的会话，避免每请求重握手。
 CLOUD = CloudReader()
@@ -136,6 +137,10 @@ def _is_loopback_bind(host: str) -> bool:
         return False
 
 
+class RequestBodyTooLarge(ValueError):
+    """POST 请求体超过上限；由 do_POST 映射成 413，不把大块数据读进内存。"""
+
+
 class ConsoleHandler(BaseHTTPRequestHandler):
     server_version = "flomo-console/1.0"
 
@@ -156,8 +161,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         sys.stderr.write("[console] %s\n" % (fmt % args))
 
     # ---- 请求来源校验 ----------------------------------------------------- #
-    def _drain_body(self, limit: int = 8 << 20) -> None:
-        """拒绝请求之前，先把请求体读掉再回 403。
+    def _drain_body(self, limit: int = MAX_BODY_BYTES) -> None:
+        """拒绝请求之前，先把请求体读掉再回 403/413。
 
         **不读就关连接，403 常常送不到客户端**：客户端还在写 body，服务端已 close，
         Windows 内核直接回 RST，客户端 `read()` 得到的是
@@ -175,8 +180,13 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return
         if length <= 0:
             return
+        remaining = min(length, limit)
         with suppress(OSError):
-            self.rfile.read(min(length, limit))
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 64 * 1024))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
 
     def _reject_foreign(self) -> bool:
         """来源不合法就回 403 并返回 True（调用方直接 return）。
@@ -314,6 +324,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
+        if length > MAX_BODY_BYTES:
+            # 不把超大请求体读进内存：按上限流式丢弃后由 do_POST 回 413。
+            self._drain_body(MAX_BODY_BYTES)
+            raise RequestBodyTooLarge(
+                f"请求体 {length} 字节超过上限 {MAX_BODY_BYTES} 字节"
+            )
         raw = self.rfile.read(length) if length > 0 else b""
         if not raw:
             return {}
@@ -329,6 +345,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             body = self._read_json()
+        except RequestBodyTooLarge as e:
+            self._send_json({"error": str(e), "kind": "request"}, 413)
+            return
         except ValueError as e:
             self._send_json({"error": f"请求体不是合法 JSON：{e}", "kind": "request"}, 400)
             return

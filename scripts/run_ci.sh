@@ -66,7 +66,18 @@ echo "[ci] ③ mypy（类型，基线见 pyproject）"
 "$PY" -m mypy scripts/
 
 echo "[ci] ④ pytest（第二入口）+ 覆盖率报告"
+# 用例以 subprocess 调脚本；把 coverage 的进程启动钩子挂进 PYTHONPATH，让子进程也
+# 各写一份 parallel 数据。否则有测试的子进程脚本会被报告成 0%–26%，覆盖率失真。
+COV_HOOK="$REPO_ROOT/_tmp/coverage_hook"
+mkdir -p "$COV_HOOK"
+cat > "$COV_HOOK/sitecustomize.py" <<'PY'
+import coverage
+coverage.process_startup()
+PY
+export COVERAGE_PROCESS_START="$REPO_ROOT/pyproject.toml"
+export PYTHONPATH="$COV_HOOK${PYTHONPATH:+:$PYTHONPATH}"
 "$PY" -m coverage run -m pytest -q
+"$PY" -m coverage combine
 "$PY" -m coverage report
 
 echo "[ci] 四个阶段全过——与 GitHub Actions 上是同一批命令。"

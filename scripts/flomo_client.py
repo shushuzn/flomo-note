@@ -388,6 +388,22 @@ def release_write_slot(path: Path) -> None:
         path.unlink()
 
 
+def invalidate_cloud_read_caches() -> None:
+    """写云成功后统一清两套本地读缓存：全文/整簇扫描 + 标签树/标签名。
+
+    各脚本自己只记得清其中一套（publish 清 sop_gate，rename_tag 清 tag_index），
+    控制台建卡、退场写骨架则一套都没清；TTL 两小时会把刚写的卡或刚删的标签
+    继续当旧状态用。清缓存是辅助动作，导入失败/文件不存在都不影响写云结论。
+    """
+    for module_name, func_name in (
+        ("sop_gate", "invalidate_read_caches"),
+        ("tag_index", "invalidate_caches"),
+    ):
+        with contextlib.suppress(Exception):
+            module = __import__(module_name)
+            getattr(module, func_name)()
+
+
 class FlomoClient:
     _headers: dict[str, str]
     _session: str | None

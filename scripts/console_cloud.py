@@ -61,7 +61,6 @@
 """
 from __future__ import annotations
 
-import contextlib
 import json
 import re
 import subprocess
@@ -77,6 +76,7 @@ from flomo_client import (  # noqa: E402
     FlomoClient,
     FlomoError,
     _result_memos,
+    invalidate_cloud_read_caches,
     load_token,
     tool_data_or_none,
 )
@@ -783,6 +783,7 @@ class CloudReader:
         if fmt:
             args["format"] = fmt
         result = self.call("memo_create", args, write=True)
+        invalidate_cloud_read_caches()
         sc = _structured(result)
         new_id = _extract_id(result)
         inferred = False
@@ -808,6 +809,7 @@ class CloudReader:
         if fmt:
             args["format"] = fmt
         sc = _structured(self.call("memo_update", args, write=True))
+        invalidate_cloud_read_caches()
         return {
             "ok": True,
             "id": memo_id,
@@ -857,11 +859,8 @@ class CloudReader:
         if granted:
             args["max_memos"] = granted
         sc = _structured(self.call("tag_rename", args, write=True))
-        # 标签缓存两小时有效，改名后必须当场清：不清则接下来半天里，已有的簇会被
-        # 报成「不存在，须新建此二级」，比等到 TTL 过期更糟。
-        with contextlib.suppress(Exception):
-            import tag_index
-            tag_index.invalidate_caches()
+        # 标签与正文缓存一起清：改名会改变所有命中卡的标签字段，只清其中一套不够。
+        invalidate_cloud_read_caches()
         return _rename_verdict(old_tag, new_tag, granted, sc)
 
     # ---- 能力清单 ------------------------------------------------------- #

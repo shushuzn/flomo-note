@@ -98,9 +98,13 @@ python_files = []
 # ---------------------------------------------------------------- coverage --
 [tool.coverage.run]
 source = ["scripts"]
-# runpy 在进程内执行测试脚本，scripts/ 的import 会被计入；branch 覆盖先不开，
+# runpy 在进程内执行测试脚本，scripts/ 的 import 会被计入；branch 覆盖先不开，
 # 行覆盖先建立基线，避免一上来就把「没测到的分支」当成失败。
 branch = false
+# 用例会通过 subprocess 跑脚本（exit_confirm / incident / serve_console 等）。
+# 并行模式让父进程与每个子进程各写一份数据，最后 `coverage combine`；否则子进程
+# 覆盖不到，报告会把有测试的脚本显示成 0%–26%。子进程钩子由 run_ci.sh / CI 注入。
+parallel = true
 
 [tool.coverage.report]
 show_missing = true

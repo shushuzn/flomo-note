@@ -1,5 +1,17 @@
 # 变更记录
 
+## [未发布]
+
+- `publish` 的要点保留判定由对称相似度改为「旧要点被新句覆盖的比例」：给旧要点补新事实导致句子变长时不再误报整条丢失，并补扩写合并回归用例。
+- `verify_card.fetch_many` 按批量接口上限分批回读；`exit_confirm` 与 `report_check` 改用批量路径，缺失 id 再逐张回退，减少重复云端请求。
+- CI 覆盖率开启 parallel 并注入子进程启动钩子，pytest 结束后先 `coverage combine` 再出报告，修复 subprocess 用例覆盖不到脚本的问题。
+- `exit_confirm --objects` 帮助口径改为「所有模式必填」；`check_skill_docs` 纳入 pytest 用例，让 `pytest` 与 `run_tests.sh` 跑同一批检查。
+- `round_ledger` 的开账/关账/更新留痕/建卡留痕/清空统一加跨进程文件锁，JSON 落盘改为临时文件原子替换，并发多进程不再丢失轮次；补 16 进程并发回归用例。
+- 写云成功后统一清理全文扫描与标签树两套读缓存：`publish`、控制台建卡/改卡/改标签、退场写骨架全部接入，避免长 TTL 缓存把刚写的卡或刚改的名当成旧状态。
+- `cleanup` 显式保留 `_tmp/retire_backup/`，退场原文备份不再在近轮窗口外被归档并按保留上限淘汰。
+- 控制台 POST 请求体设 8MB 上限，超限流式丢弃后返回 413，避免局域网客户端用超大 `Content-Length` 耗尽内存；`_drain_body` 改为分块读取。
+- 远端 SSH 抓取改用 `RejectPolicy` 并加载系统/配置 `known_hosts`；SNI 抓取恢复对 SNI 主机名的默认 TLS 证书校验，chunked/Content-Length 截断响应直接失败且不落盘。
+
 ## v1.3.34
 
 - `validate_memo` 补 H36 两条硬检查：5.17 职务卡正文写入被查干部的案情（「涉刑记录」「指控要点」等栏目名、罪名、公诉进展、涉案表述），5.18 职务卡在任记录 / 历任人员条目缺任期年份；两者只在职务卡 + 干部人事素材时生效，机构卡写公诉进展不误判。

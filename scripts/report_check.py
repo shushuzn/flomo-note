@@ -297,12 +297,20 @@ def main(argv=None) -> int:
 
     print(f"── 本轮已建卡 {len(ids)} 张，报告明细 {len(detail_rows)} 条")
     cloud_names: dict[str, str] = {}
-    for rid in ids:
+    batch: dict[str, dict] = {}
+    if ids:
         try:
-            memo = verify_card.fetch(rid)
-        except Exception as exc:  # noqa: BLE001 — 取不到就是取不到，报出来即可
-            errors.append(f"{rid} 回读失败：{exc}")
-            continue
+            batch = verify_card.fetch_many(ids)
+        except Exception:  # noqa: BLE001 — 批量失败逐张回退，错误由单张读取报全
+            batch = {}
+    for rid in ids:
+        memo = batch.get(rid)
+        if memo is None:
+            try:
+                memo = verify_card.fetch(rid)
+            except Exception as exc:  # noqa: BLE001 — 取不到就是取不到，报出来即可
+                errors.append(f"{rid} 回读失败：{exc}")
+                continue
         raw = (memo.get("content") or "").replace("\r\n", "\n")
         raw = "\n".join(FC._strip_trailing_br(ln) for ln in raw.split("\n"))
         lines = [ln.strip() for ln in raw.split("\n")]

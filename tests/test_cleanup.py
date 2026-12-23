@@ -121,6 +121,8 @@ def run_scan_pattern_cases():
           not any(fnmatch.fnmatch("arxiv_test.xml", pat) for pat in pats))
     # `_tmp/` 目录形态此前一条规则都不命中，堆了 580 个历轮产物仍报「残留 0」
     check("SCAN 覆盖 _tmp 工作区目录", bool(tmp_dir_pats))
+    check("_tmp 显式保留退场备份目录（避免归档保留上限淘汰恢复源）",
+          "retire_backup" in clean.KEEP.get(_TMP_DIR, set()))
 
 
 def run_collect_cases():

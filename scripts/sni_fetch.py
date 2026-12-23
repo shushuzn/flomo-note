@@ -33,28 +33,51 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 MAX_REDIRECTS = 6
 
 
-def _dechunk(body: bytes) -> bytes:
-    """解 chunked 传输编码。
+class FetchError(RuntimeError):
+    """响应不完整或连接失败：调用方必须按失败处理，不能落盘短文件。"""
 
-    声明长度大于实际剩余字节时，旧实现在 `rest[p+2:p+2+n]` 处静默取半截数据
-    仍按 200 落盘。此处改为原样返回已解部分并让调用方可见——宁可返回短数据
-    也不要装作完整（`_dechunk` 无法抛错影响控制流，故以长度自检收尾）。
+
+def _dechunk(body: bytes, strict: bool = False) -> bytes:
+    """解 chunked 传输编码；strict=True 时对截断/畸形响应抛 FetchError。
+
+    旧行为只为兼容保留：非 strict 下声明长度大于实际剩余字节时返回已解部分
+    ——但 fetch_once 一律走 strict，绝不能再把短数据当 200 落盘。
     """
     out, rest = b"", body
     while True:
         p = rest.find(b"\r\n")
         if p < 0:
+            if strict:
+                raise FetchError("chunked 响应截断：缺少块长度行")
             return out
         try:
             n = int(rest[:p].split(b";")[0], 16)
         except ValueError:
+            if strict:
+                raise FetchError("chunked 响应格式错误：块长度非十六进制") from None
+            return out
+        if n < 0:
+            if strict:
+                raise FetchError("chunked 响应格式错误：块长度为负")
             return out
         if n == 0:
+            tail = rest[p + 2:]
+            if tail.startswith(b"\r\n"):
+                return out
+            if b"\r\n\r\n" not in tail:
+                if strict:
+                    raise FetchError("chunked 响应截断：缺少终止空行")
+                return out
             return out
         chunk = rest[p + 2:p + 2 + n]
         if len(chunk) < n:
+            if strict:
+                raise FetchError(f"chunked 响应截断：块声明 {n} 字节，仅收到 {len(chunk)} 字节")
             # 声明 n 字节但实际不足：传输被截断，返回已得部分而非补齐假数据
             return out + chunk
+        after = rest[p + 2 + n:]
+        if strict and not after.startswith(b"\r\n"):
+            raise FetchError("chunked 响应截断：块后缺少 CRLF 分隔符")
         out += chunk
         rest = rest[p + 2 + n + 2:]
 
@@ -66,9 +89,10 @@ def fetch_once(url: str, ip: str, sni: str, timeout: int = 60):
     path = parts.path or "/"
     if parts.query:
         path += "?" + parts.query
+    # 证书是 SNI 域名的：对 SNI 主机名做 CA 链 + 主机名校验（默认安全）。
+    # 域名前置只分离 SNI 与 Host，不意味着要关闭 TLS 认证；否则同网段中间人
+    # 可替换正文或 PDF。确实需要绕过时不允许在这里静默降级。
     ctx = ssl.create_default_context()
-    ctx.check_hostname = False          # 证书是 SNI 域名的，不校验主机名
-    ctx.verify_mode = ssl.CERT_NONE
     raw, ss, buf = None, None, b""
     try:
         raw = socket.create_connection((ip, 443), timeout=timeout)
@@ -91,16 +115,27 @@ def fetch_once(url: str, ip: str, sni: str, timeout: int = 60):
             if s is not None:
                 with suppress(OSError):
                     s.close()
-    head, _, body = buf.partition(b"\r\n\r\n")
+    head, sep, body = buf.partition(b"\r\n\r\n")
+    if not sep:
+        raise FetchError("HTTP 响应不完整：缺少响应头终止空行")
     head_txt = head.decode("latin-1")
     status = head_txt.split("\r\n")[0]
     code = 0
     with suppress(IndexError, ValueError):
         code = int(status.split()[1])
     if "transfer-encoding: chunked" in head_txt.lower():
-        body = _dechunk(body)
+        body = _dechunk(body, strict=True)
+    else:
+        content_length = _header(head_txt, "content-length")
+        if content_length and content_length.isdigit() and len(body) < int(content_length):
+            raise FetchError(
+                f"HTTP 响应截断：Content-Length {content_length}，仅收到 {len(body)} 字节"
+            )
     if "content-encoding: gzip" in head_txt.lower():
-        body = zlib.decompress(body, 16 + zlib.MAX_WBITS)
+        try:
+            body = zlib.decompress(body, 16 + zlib.MAX_WBITS)
+        except zlib.error as exc:
+            raise FetchError(f"gzip 响应解压失败：{exc}") from exc
     return code, head_txt, body
 
 
@@ -117,7 +152,11 @@ def sni_fetch(url: str, out_path: str, sni: str = DEFAULT_SNI, ip: str | None = 
         host = urlsplit(url).hostname or ""
         target_ip = ip or socket.gethostbyname(host)
         print(f"[fetch] {url}  ip={target_ip}  sni={sni}", file=sys.stderr)
-        code, head_txt, body = fetch_once(url, target_ip, sni)
+        try:
+            code, head_txt, body = fetch_once(url, target_ip, sni)
+        except (FetchError, OSError, zlib.error) as exc:
+            print(f"[fail] {type(exc).__name__}: {exc}，未落盘", file=sys.stderr)
+            return 1
         print(f"[status] HTTP {code}  bytes={len(body)}  "
               f"type={_header(head_txt, 'content-type')}", file=sys.stderr)
         if code in (301, 302, 303, 307, 308):

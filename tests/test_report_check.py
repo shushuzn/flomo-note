@@ -73,22 +73,30 @@ def _prepare(ids, outcome="published", updated=()):
 
 
 _REAL_FETCH = None
+_REAL_FETCH_MANY = None
 
 
 def _install_fake_fetch():
-    """换掉 fetch 取假卡片；必须在 main 里成对还原——本仓库的用例是被当脚本
+    """换掉 fetch / fetch_many 取假卡片；必须在 main 里成对还原——本仓库的用例是被当脚本
     在同一进程里执行的，漏还原会让后面 test_verify_card 拿到假取件而 KeyError。"""
-    global _REAL_FETCH
+    global _REAL_FETCH, _REAL_FETCH_MANY
     import verify_card
     if _REAL_FETCH is None:
         _REAL_FETCH = verify_card.fetch
+    if _REAL_FETCH_MANY is None:
+        _REAL_FETCH_MANY = verify_card.fetch_many
     verify_card.fetch = lambda memo_id, client=None: dict(CARDS[memo_id], id=memo_id)
+    verify_card.fetch_many = lambda memo_ids, client=None: {
+        mid: dict(CARDS[mid], id=mid) for mid in memo_ids if mid in CARDS
+    }
 
 
 def _restore_fetch():
     import verify_card
     if _REAL_FETCH is not None:
         verify_card.fetch = _REAL_FETCH
+    if _REAL_FETCH_MANY is not None:
+        verify_card.fetch_many = _REAL_FETCH_MANY
 
 
 def _run(text):

@@ -73,6 +73,9 @@ def dry_run_checks():
     副作用——用户只想看一眼计划，正文却落到了本地磁盘。故这里把两条路径分别钉住。
     """
     body = "#政策/产业<br>\n概念甲\n\n正文若干，用于核对备份与骨架。\n"
+    cache_calls = []
+    original_invalidate = R.invalidate_cloud_read_caches
+    R.invalidate_cloud_read_caches = lambda: cache_calls.append(1)
     with tempfile.TemporaryDirectory() as td:
         original = R.BACKUP_DIR
         R.BACKUP_DIR = Path(td) / "retire_backup"
@@ -84,6 +87,7 @@ def dry_run_checks():
             check("dry-run 不落备份", not R.BACKUP_DIR.exists(),
                   sorted(p.name for p in Path(td).rglob("*")))
             check("dry-run 不动卡面", fake.store["MjTEST"] == body)
+            check("dry-run 不清读缓存", cache_calls == [], cache_calls)
 
             state2, why2 = R.retire_one(fake, "MjTEST")
             check("真退场成功", state2 == "ok", why2)
@@ -91,11 +95,13 @@ def dry_run_checks():
                   (R.BACKUP_DIR / "MjTEST.txt").read_text(encoding="utf-8") == body)
             check("真退场换成骨架", fake.store["MjTEST"].startswith("#待清理"), fake.store["MjTEST"])
             check("真退场骨架无 <br>", "<br" not in fake.store["MjTEST"], fake.store["MjTEST"])
+            check("真退场写云后清读缓存", len(cache_calls) == 1, cache_calls)
 
             state3, _ = R.retire_one(FakeClient(body), "MjNONE")
             check("取不到全文就跳过", state3 == "skip", state3)
         finally:
             R.BACKUP_DIR = original
+            R.invalidate_cloud_read_caches = original_invalidate
 
 
 def main():

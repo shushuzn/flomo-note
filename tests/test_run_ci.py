@@ -29,6 +29,8 @@ COMMON = (
     "bash scripts/run_tests.sh",
     "mypy scripts/",
     "coverage run -m pytest",
+    "coverage combine",
+    "coverage.process_startup()",
 )
 
 RESULTS = []

@@ -33,6 +33,7 @@ from flomo_client import (  # noqa: E402
     RETIRE_TAG,
     FlomoClient,
     FlomoError,
+    invalidate_cloud_read_caches,
     load_token,
     readback_check,
     tool_data,
@@ -110,6 +111,7 @@ def retire_one(client, memo_id, dry_run=False, fallback=None):
         (BACKUP_DIR / f"{memo_id}.txt").write_text(content, encoding="utf-8")
     try:
         tool_data(client.tool("memo_update", {"id": memo_id, "content": skeleton}))
+        invalidate_cloud_read_caches()
     except FlomoError as exc:
         return "fail", f"{name}：写入被云端拒绝（{exc}）——卡可能已被回收"
     ok, detail = readback_check(client, memo_id, skeleton)

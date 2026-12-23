@@ -374,6 +374,28 @@ def run_cases():
     check("报错文案引导逐字核对 id（含易混字符）", "3/z" in msg and "6/y" in msg, msg)
     check("报错文案明示不得据此重写卡片", "不得据此重写" in msg or "别据此重写" in msg, msg)
 
+    # 18) fetch_many：按 BATCH_GET_MAX 分批、去重、缺卡留给调用方回退。
+    class _ManyClient:
+        def __init__(self):
+            self.calls = []
+
+        def tool(self, name, arguments=None):
+            self.calls.append(list((arguments or {}).get("ids") or []))
+            return {"structuredContent": {"memos": [
+                dict(memo(GOOD), id=mid) for mid in self.calls[-1] if mid != "MISSING"
+            ]}}
+
+    many = _ManyClient()
+    ids = [f"ID{i}" for i in range(7)]
+    got = VC.fetch_many([*ids, "ID1", "MISSING"], client=many)
+    check("fetch_many 按 5 张封顶分批", [len(c) for c in many.calls] == [5, 3], str(many.calls))
+    check("fetch_many 去重后请求，不重复取同一张", sum(len(c) for c in many.calls) == 8,
+          str(many.calls))
+    check("fetch_many 返回全部命中卡", sorted(got) == ids, str(sorted(got)))
+    check("fetch_many 缺卡不伪造结果", "MISSING" not in got, str(sorted(got)))
+    check("card_concept 从回读卡直接取概念名",
+          VC.card_concept(dict(memo(GOOD), id="ID0")) == "持有型会话凭证", "")
+
 
 def main() -> int:
     run_cases()

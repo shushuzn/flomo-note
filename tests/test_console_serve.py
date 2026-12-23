@@ -213,6 +213,29 @@ def main() -> int:
               code == 400 and "application/json" in ctype and "error" in text,
               f"{code} {ctype} {text[:80]}")
 
+        # 4c2) 超大请求体：按 Content-Length 上限拦截并回 413，不读入内存
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+            s.sendall(
+                b"POST /api/cloud/validate HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Content-Type: application/json\r\n"
+                b"Content-Length: 8388609\r\n"
+                b"Connection: close\r\n\r\n"
+            )
+            s.shutdown(socket.SHUT_WR)
+            chunks = []
+            while True:
+                data = s.recv(65536)
+                if not data:
+                    break
+                chunks.append(data)
+        raw_resp = b"".join(chunks).decode("utf-8", "replace")
+        head, _, resp_body = raw_resp.partition("\r\n\r\n")
+        status_ok = bool(head) and " 413 " in head.splitlines()[0]
+        check("超大请求体返回 413 与 JSON 错误体",
+              status_ok and "application/json" in head and "error" in resp_body,
+              f"{head.splitlines()[0] if head else ''} {resp_body[:100]}")
+
         # 4d) 请求来源校验：绑定回环 != 只有本机能用
         #     任何网页都能向 127.0.0.1 发请求（同源策略管的是能不能读响应，不管发不发），
         #     而本服务有写入口（建卡 / 改卡 / 批量改标签）。DNS 重绑定还能让攻击者读到

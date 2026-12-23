@@ -17,7 +17,9 @@
 COVERS = ("sni_fetch",)
 
 import importlib.util
+import ssl
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent / "scripts"
@@ -65,6 +67,98 @@ def run_cases():
           S._header(head, "content-length"))
     check("不误命中前缀相同的头名", S._header(head, "content") is None,
           S._header(head, "content"))
+
+    # 6) strict 模式识别截断/畸形，fetch_once 与 sni_fetch 不得把短文件落盘
+    for label, data in [
+        ("数据块截断", truncated),
+        ("缺块长度行", b"4\r\nWiki"),
+        ("非法块长度", b"zz\r\nabc"),
+        ("缺终止空行", b"4\r\nWiki\r\n0\r\n"),
+    ]:
+        try:
+            S._dechunk(data, strict=True)
+            ok = False
+        except S.FetchError:
+            ok = True
+        check(f"strict 拒绝{label}", ok)
+
+    check("strict 正常响应仍能解出正文",
+          S._dechunk(body, strict=True) == b"Wikipedia", S._dechunk(body, strict=True))
+
+    # 7) TLS 校验默认开启（对 SNI 主机名校验），不得静默 CERT_NONE
+    captured = {}
+
+    class _FakeSS:
+        def __init__(self, payload):
+            self.payload = payload
+            self.sent = b""
+
+        def send(self, data):
+            self.sent += data
+
+        def recv(self, n):
+            out, self.payload = self.payload, b""
+            return out
+
+        def close(self):
+            pass
+
+    class _FakeRaw:
+        def close(self):
+            pass
+
+    class _FakeCtx:
+        check_hostname = True
+        verify_mode = ssl.CERT_REQUIRED
+
+        def wrap_socket(self, raw, server_hostname=None):
+            captured["sni"] = server_hostname
+            captured["ctx"] = self
+            return _FakeSS(captured["response"])
+
+    class _FakeSSL:
+        @staticmethod
+        def create_default_context():
+            return _FakeCtx()
+
+    orig_ssl, orig_create = S.ssl, S.socket.create_connection
+    S.ssl = _FakeSSL()
+    S.socket.create_connection = lambda *a, **k: _FakeRaw()
+    try:
+        captured["response"] = (
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+            b"4\r\nWiki\r\n0\r\n\r\n"
+        )
+        code, _head, got = S.fetch_once("https://example.com/a", "127.0.0.1", "www.bing.com")
+        check("TLS 校验保持默认安全值",
+              captured["ctx"].check_hostname is True
+              and captured["ctx"].verify_mode == ssl.CERT_REQUIRED)
+        check("SNI 仍按指定主机名发送", captured.get("sni") == "www.bing.com", captured.get("sni"))
+        check("fetch_once 正常 chunked 返回完整正文", code == 200 and got == b"Wiki", got)
+
+        captured["response"] = (
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\nabc"
+        )
+        try:
+            S.fetch_once("https://example.com/a", "127.0.0.1", "www.bing.com")
+            raised = False
+        except S.FetchError:
+            raised = True
+        check("fetch_once 拒绝截断的 chunked 响应", raised)
+    finally:
+        S.ssl, S.socket.create_connection = orig_ssl, orig_create
+
+    # 8) fetch_once 抛错时 sni_fetch 不落盘
+    out_path = Path(tempfile.mkdtemp()) / "short.bin"
+    orig_fetch_once, orig_dns = S.fetch_once, S.socket.gethostbyname
+    S.fetch_once = lambda *a, **k: (_ for _ in ()).throw(S.FetchError("chunked 截断"))
+    S.socket.gethostbyname = lambda host: "127.0.0.1"
+    try:
+        rc = S.sni_fetch("https://example.com/a", str(out_path))
+    finally:
+        S.fetch_once, S.socket.gethostbyname = orig_fetch_once, orig_dns
+    check("fetch_once 抛错时 sni_fetch 返回失败", rc == 1, rc)
+    check("失败时没有落盘（不留短文件）", not out_path.exists())
 
 
 if __name__ == "__main__":

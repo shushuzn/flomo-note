@@ -56,5 +56,11 @@ jobs:
       # 一上来就 --cov-fail-under 只会得到一个拍脑袋的百分比。
       - name: pytest（第二入口）+ 覆盖率报告
         run: |
+          COV_HOOK="$RUNNER_TEMP/coverage_hook"
+          mkdir -p "$COV_HOOK"
+          printf 'import coverage\ncoverage.process_startup()\n' > "$COV_HOOK/sitecustomize.py"
+          export COVERAGE_PROCESS_START="$GITHUB_WORKSPACE/pyproject.toml"
+          export PYTHONPATH="$COV_HOOK${PYTHONPATH:+:$PYTHONPATH}"
           python -m coverage run -m pytest -q
+          python -m coverage combine
           python -m coverage report

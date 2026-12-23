@@ -36,6 +36,7 @@ _ENV_KEYS = {
     "user": "FLOMO_REMOTE_USER",
     "password": "FLOMO_REMOTE_PASSWORD",
     "key_path": "FLOMO_REMOTE_KEY",
+    "known_hosts": "FLOMO_REMOTE_KNOWN_HOSTS",
 }
 
 
@@ -47,7 +48,9 @@ def load_config(path: Path | str | None = None) -> dict | None:
     """读远端配置；文件不存在返回 None（表示「本机没配这条通道」）。
 
     字段：`host`（必填）、`port`（默认 22）、`user`（默认 root）、
-    `password` 或 `key_path`（二选一）、`max_bytes`（可选，默认 512KB）。
+    `password` 或 `key_path`（二选一）、`known_hosts`（可选，额外的主机公钥文件，
+    默认同 `load_system_host_keys()` 读取的系统/用户 known_hosts）、
+    `max_bytes`（可选，默认 512KB）。
     环境变量优先于文件：口令不该被写进任何能提交的地方。
     """
     cfg: dict = {}
@@ -86,7 +89,25 @@ def _ssh_run(cfg: dict, command: str, timeout: float) -> tuple[int, str, str]:
             "本机没装 paramiko（远端通道需要它）：pip install paramiko"
         ) from exc
     client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    # 默认拒绝未登记的主机密钥，防同网段中间人截获口令/正文；主机公钥先加入
+    # ~/.ssh/known_hosts，或用配置 known_hosts / FLOMO_REMOTE_KNOWN_HOSTS 指定文件。
+    client.set_missing_host_key_policy(paramiko.RejectPolicy())
+    try:
+        client.load_system_host_keys()
+        known_hosts = cfg.get("known_hosts")
+        if known_hosts:
+            kp = Path(str(known_hosts)).expanduser()
+            if not kp.is_file():
+                raise ServerFetchError(f"known_hosts 文件不存在：{kp}")
+            client.load_host_keys(str(kp))
+    except ServerFetchError:
+        client.close()
+        raise
+    except Exception as exc:  # known_hosts 损坏或不可读
+        client.close()
+        raise ServerFetchError(
+            f"读取 known_hosts 失败（{type(exc).__name__}: {exc}）"
+        ) from exc
     try:
         client.connect(
             cfg["host"],
@@ -98,9 +119,11 @@ def _ssh_run(cfg: dict, command: str, timeout: float) -> tuple[int, str, str]:
             banner_timeout=min(timeout, 20),
             auth_timeout=min(timeout, 20),
         )
-    except Exception as exc:  # 认证失败与网络失败都归「这条通道没打通」
+    except Exception as exc:  # 认证失败、网络失败、主机密钥不受信任都归「这条通道没打通」
         raise ServerFetchError(
             f"连不上远端 {cfg['user']}@{cfg['host']}:{cfg['port']}（{type(exc).__name__}: {exc}）"
+            "；若为主机密钥未受信任，请把该主机公钥加入 ~/.ssh/known_hosts"
+            " 或用配置 known_hosts / FLOMO_REMOTE_KNOWN_HOSTS 指定"
         ) from exc
     try:
         _in, out, err = client.exec_command(command, timeout=timeout)

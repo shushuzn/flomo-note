@@ -18,6 +18,8 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
+from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -49,6 +51,52 @@ def _next_seq(rounds: list[dict]) -> int:
     return max((r.get("seq") or 0 for r in rounds), default=0) + 1
 
 
+@contextmanager
+def _store_lock(path: Path, timeout: float = 30.0):
+    """同一账本目录的跨进程互斥；账号并行跑时防止读—改—写互相覆盖。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mutex = path.parent / ".round_ledger.lock"
+    deadline = time.monotonic() + timeout
+    fd = None
+    while fd is None:
+        try:
+            fd = os.open(mutex, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                if time.time() - mutex.stat().st_mtime > 30:
+                    mutex.unlink()
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"账本锁等待超时：{mutex}（若确认无进程在写，可删除该锁文件）"
+                ) from None
+            time.sleep(0.01)
+    try:
+        os.write(fd, str(os.getpid()).encode("ascii"))
+        yield
+    finally:
+        os.close(fd)
+        with suppress(OSError):
+            mutex.unlink()
+
+
+def _write_json_atomic(path: Path, data: dict, indent: int = 1) -> None:
+    """先写同目录临时文件再 os.replace，避免半截 JSON 被另一个进程读到。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}.", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=indent)
+            fh.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
 def _save(path: Path, data: dict) -> None:
     rounds = data["rounds"]
     # 整体保持时间正序，**不按「未关闭 / 已关闭」分段拼接**。
@@ -71,12 +119,7 @@ def _save(path: Path, data: dict) -> None:
         drop = {id(r) for r in closed_sorted[:overflow]}
         ordered = [r for r in ordered if id(r) not in drop]
     data["rounds"] = ordered
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".rounds.", suffix=".json")
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=2)
-        fh.write("\n")
-    os.replace(tmp, path)
+    _write_json_atomic(path, data, indent=2)
 
 
 def pending() -> list[dict]:
@@ -86,23 +129,24 @@ def pending() -> list[dict]:
 def open_round(url: str, article: str = "") -> dict:
     """记一条开着的轮次；同一 URL 已开着则复用，不叠两条。"""
     path = ledger_path()
-    data = _load(path)
-    for r in data["rounds"]:
-        if r.get("url") == url and not r.get("closed_at"):
-            return r
-    entry = {
-        "url": url,
-        "article": article,
-        "opened_at": datetime.now().isoformat(timespec="seconds"),
-        "closed_at": None,
-        "outcome": "",
-        "detail": "",
-        # 时间戳只到秒，同一秒里连开几轮就分不出先后；排序拿它做末级键。
-        "seq": _next_seq(data["rounds"]),
-    }
-    data["rounds"].append(entry)
-    _save(path, data)
-    return entry
+    with _store_lock(path):
+        data = _load(path)
+        for r in data["rounds"]:
+            if r.get("url") == url and not r.get("closed_at"):
+                return r
+        entry = {
+            "url": url,
+            "article": article,
+            "opened_at": datetime.now().isoformat(timespec="seconds"),
+            "closed_at": None,
+            "outcome": "",
+            "detail": "",
+            # 时间戳只到秒，同一秒里连开几轮就分不出先后；排序拿它做末级键。
+            "seq": _next_seq(data["rounds"]),
+        }
+        data["rounds"].append(entry)
+        _save(path, data)
+        return entry
 
 
 def close_round(url: str, outcome: str, detail: str = "", updated: str = "") -> dict | None:
@@ -113,18 +157,19 @@ def close_round(url: str, outcome: str, detail: str = "", updated: str = "") -> 
     就是今天），所以只能由关账这一手写进账本，报告闸门再据此对账。
     """
     path = ledger_path()
-    data = _load(path)
-    closed = None
-    for r in data["rounds"]:
-        if r.get("url") == url and not r.get("closed_at"):
-            r["closed_at"] = datetime.now().isoformat(timespec="seconds")
-            r["outcome"] = outcome
-            r["detail"] = detail
-            r["updated"] = updated
-            closed = r
-    if closed is not None:
-        _save(path, data)
-    return closed
+    with _store_lock(path):
+        data = _load(path)
+        closed = None
+        for r in data["rounds"]:
+            if r.get("url") == url and not r.get("closed_at"):
+                r["closed_at"] = datetime.now().isoformat(timespec="seconds")
+                r["outcome"] = outcome
+                r["detail"] = detail
+                r["updated"] = updated
+                closed = r
+        if closed is not None:
+            _save(path, data)
+        return closed
 
 
 def closed_before(url: str) -> dict | None:
@@ -183,11 +228,11 @@ def record_update(memo_id: str) -> None:
     if not memo_id:
         return
     path = updates_path()
-    data = _load_updates(path)
-    if memo_id not in data["ids"]:
-        data["ids"].append(memo_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    with _store_lock(path):
+        data = _load_updates(path)
+        if memo_id not in data["ids"]:
+            data["ids"].append(memo_id)
+        _write_json_atomic(path, data)
 
 
 def peek_updates() -> list[str]:
@@ -196,7 +241,9 @@ def peek_updates() -> list[str]:
 
 
 def clear_updates() -> None:
-    updates_path().unlink(missing_ok=True)
+    path = updates_path()
+    with _store_lock(path):
+        path.unlink(missing_ok=True)
 
 # ── 新建时间留痕（H39）──────────────────────────────────────────────────────
 # 「本轮新建、十分钟内又改写」的卡，账本里不该记成「更新既有卡」：读者看到
@@ -232,12 +279,12 @@ def record_create(memo_id: str, ts: int | None = None) -> None:
     if not memo_id:
         return
     path = creates_path()
-    data = _load_creates(path)
-    now = int(ts if ts is not None else datetime.now().timestamp())
-    if memo_id not in data:
-        data[memo_id] = now
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"ids": data}, ensure_ascii=False, indent=1), encoding="utf-8")
+    with _store_lock(path):
+        data = _load_creates(path)
+        now = int(ts if ts is not None else datetime.now().timestamp())
+        if memo_id not in data:
+            data[memo_id] = now
+        _write_json_atomic(path, {"ids": data})
 
 
 def peek_creates() -> dict[str, int]:
@@ -255,4 +302,6 @@ def created_within(memo_id: str, seconds: int = CREATED_KEEP_SECONDS,
 
 
 def clear_creates() -> None:
-    creates_path().unlink(missing_ok=True)
+    path = creates_path()
+    with _store_lock(path):
+        path.unlink(missing_ok=True)

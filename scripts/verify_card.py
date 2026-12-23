@@ -163,6 +163,44 @@ def _draft_hint(draft_path):
     return meaningful[1] if len(meaningful) > 1 else None
 
 
+def _normalized_memo(memo: dict) -> tuple[str, str, bool, list[str]]:
+    """回读正文的统一归一：换行、行尾 `<br>`、渲染层补空行。"""
+    content = memo.get("content") or ""
+    raw = content.replace("\r\n", "\n").replace("\r", "\n")
+    # 平台读接口把换行连同标签行回成 `#标签<br>` 的形态，全库一致。它是外层渲染记号，
+    # 不是正文内容——不剥掉，形态检查会报「非法字符 <>」、逐字比对必然不等，
+    # 每张合规卡都被记成失败。剥离口径与写侧共用 `FC._strip_trailing_br`。
+    raw = "\n".join(FC._strip_trailing_br(ln) for ln in raw.split("\n"))
+    norm, render_padded = _undo_render_blank(raw)
+    return raw, norm, render_padded, norm.split("\n")
+
+
+def card_concept(memo: dict) -> str:
+    """从一张回读卡里取概念名（第二行，已还原渲染层补空行）。"""
+    _raw, _norm, _padded, lines = _normalized_memo(memo)
+    return lines[1].strip() if len(lines) > 1 else ""
+
+
+def fetch_many(memo_ids: list[str], client=None) -> dict[str, dict]:
+    """按 id 批量取全文，返回 `{id: memo}`；取不到的 id 不放进结果。"""
+    ids = list(dict.fromkeys(mid for mid in memo_ids if mid))
+    if not ids:
+        return {}
+    client = client or _default_client()
+    found: dict[str, dict] = {}
+    for start in range(0, len(ids), FC.BATCH_GET_MAX):
+        chunk = ids[start:start + FC.BATCH_GET_MAX]
+        try:
+            sc = FC.tool_data(client.tool("memo_batch_get", {"ids": chunk}))
+        except Exception:  # noqa: BLE001 — 批读失败不吞单张诊断：缺失项交调用方逐张回退
+            continue
+        for memo in sc.get("memos") or []:
+            mid = memo.get("id")
+            if mid in chunk:
+                found[mid] = memo
+    return found
+
+
 def run(memo_id: str, client=None, draft_path=None, hint=None):
     """返回 (检查项列表, 卡片元信息)。检查项为 (名称, 是否通过, 详情)。
 
@@ -175,14 +213,7 @@ def run(memo_id: str, client=None, draft_path=None, hint=None):
     """
     memo = fetch(memo_id, client, hint=hint or _draft_hint(draft_path))
     degraded = memo.get("_read_via") == "search"
-    content = memo.get("content") or ""
-    raw = content.replace("\r\n", "\n").replace("\r", "\n")
-    # 平台读接口把换行连同标签行回成 `#标签<br>` 的形态，全库一致。它是外层渲染记号，
-    # 不是正文内容——不剥掉，形态检查会报「非法字符 <>」、逐字比对必然不等，
-    # 每张合规卡都被记成失败。剥离口径与写侧共用 `FC._strip_trailing_br`。
-    raw = "\n".join(FC._strip_trailing_br(ln) for ln in raw.split("\n"))
-    norm, render_padded = _undo_render_blank(raw)
-    lines = norm.split("\n")
+    raw, norm, render_padded, lines = _normalized_memo(memo)
     checks = []
 
     truncated = bool(memo.get("content_truncated"))

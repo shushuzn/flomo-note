@@ -75,7 +75,6 @@
 """
 from __future__ import annotations
 
-import contextlib
 import difflib
 import hashlib
 import json
@@ -461,8 +460,10 @@ _BULLET_RE = re.compile(r"^-\s*")
 _COMPACT_DROP = re.compile(r"[\s，；。：、,;:．.!！?？（）()《》〈〉“”\"'—–·…／/\\|`*~_【】\[\]-]+")
 # 要点短于此长度不比：标签改动（「定价」→「价格」）会留下很短的残片。
 MIN_POINT_CHARS = 8
-# 与草稿里任一句的相似度达到此值即视为「改写保留」。定得太高会把正常改写全拦成
-# 误报，人一旦习惯性加开关，这道闸门就没了；太低则真删的条目会被相似句掩护。
+# 旧要点内容被草稿里任一句覆盖的比例达到此值即视为「改写保留」。定得太高会把正常
+# 扩写全拦成误报，人一旦习惯性加开关，这道闸门就没了；太低则真删的条目会被相似句掩护。
+# 注意方向：分母取旧要点、分子取旧要点在新句里的匹配量（覆盖率），不能用对称相似度
+# `2M/(len(old)+len(new))`——往旧要点里补新事实时句子变长，对称比值会被稀释成误报。
 POINT_KEEP_RATIO = 0.6
 
 
@@ -481,6 +482,15 @@ def _point_payload(line: str) -> str:
     return m.group(2).strip() if m else body
 
 
+def _point_keep_ratio(old: str, new: str) -> float:
+    """旧要点被新句覆盖的比例：分母只算旧内容，扩写不会稀释得分。"""
+    if not old:
+        return 0.0
+    sm = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    matched = sum(b.size for b in sm.get_matching_blocks() if b.size >= 2)
+    return matched / len(old)
+
+
 def _sentences(text: str) -> list[str]:
     return [s for s in re.split(r"[。！？；\n]+", FC._norm_body(text)) if s.strip()]
 
@@ -493,7 +503,7 @@ def lost_points(before: str, after: str) -> list[str]:
     检索到」就成了删存量内容的通行证：删掉的那条若是定性判断（无数字），闸门一句不报，
     差异报告只打一行提示，人用「无事实净损失」带过即可收工。
 
-    判定按内容不按字面：与草稿里任一句的相似度过半即算改写保留；整条消失才算丢。
+    判定按内容不按字面：旧要点被草稿里任一句覆盖过半即算改写保留；整条消失才算丢。
     这一条对应 H29——删存量要有反证，不是「本轮没覆盖」。
     """
     old_lines, new_lines = _norm_lines(before), _norm_lines(after)
@@ -508,8 +518,7 @@ def lost_points(before: str, after: str) -> list[str]:
             continue
         if any(pay in c for c in cands):
             continue
-        best = max((difflib.SequenceMatcher(None, pay, c).ratio() for c in cands),
-                   default=0.0)
+        best = max((_point_keep_ratio(pay, c) for c in cands), default=0.0)
         if best >= POINT_KEEP_RATIO:
             continue
         out.append(ln)
@@ -923,18 +932,13 @@ def _precheck_target(run, memo_id: str, body: str, allow_rename: bool,
 
 
 def _invalidate_read_caches() -> None:
-    """写云成功后清掉整簇扫描与全文两层缓存。
+    """写云成功后清掉全文/整簇扫描与标签树/标签名两套缓存。
 
     TTL 拉到两小时之后，缓存里不会有这一轮刚写的卡：下一轮闸门若命中旧缓存，
     同簇里刚建的那张会被当成不存在，一次重复建卡就是这么被放过的。清盘放在
     写成功这一刻，长 TTL 只省「没写卡的那些读」。
     """
-    try:
-        import sop_gate
-    except Exception:  # noqa: BLE001 —— 清缓存是辅助动作，导入失败不该影响写云结论
-        return
-    with contextlib.suppress(Exception):
-        sop_gate.invalidate_read_caches()
+    FC.invalidate_cloud_read_caches()
 
 
 def _record_last_id(memo_id: str) -> None:

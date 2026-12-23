@@ -20,6 +20,7 @@ import contextlib
 import importlib.util
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent / "scripts"
@@ -168,6 +169,75 @@ def case_fetch_article_gate():
         _clear_env()
 
 
+def case_ssh_host_key_policy():
+    print("[7] 远端 SSH 默认拒绝未知主机密钥并加载 known_hosts")
+    class RejectPolicy:
+        pass
+
+    class _Chan:
+        def recv_exit_status(self):
+            return 0
+
+    class _Stream:
+        def __init__(self):
+            self.channel = _Chan()
+
+        def read(self):
+            return b""
+
+    class FakeClient:
+        instance = None
+
+        def __init__(self):
+            FakeClient.instance = self
+            self.policy = None
+            self.system_loaded = False
+            self.host_files = []
+            self.connected = False
+            self.closed = False
+
+        def set_missing_host_key_policy(self, policy):
+            self.policy = policy
+
+        def load_system_host_keys(self):
+            self.system_loaded = True
+
+        def load_host_keys(self, path):
+            self.host_files.append(path)
+
+        def connect(self, *args, **kwargs):
+            self.connected = True
+
+        def exec_command(self, *args, **kwargs):
+            return None, _Stream(), _Stream()
+
+        def close(self):
+            self.closed = True
+
+    fake_paramiko = type("FakeParamiko", (), {
+        "SSHClient": FakeClient,
+        "RejectPolicy": RejectPolicy,
+    })
+    old = sys.modules.get("paramiko")
+    sys.modules["paramiko"] = fake_paramiko
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".known_hosts") as kh:
+            cfg = {"host": "h", "port": 22, "user": "u", "password": "p",
+                   "max_bytes": 4096, "known_hosts": kh.name}
+            rc, _out, _err = sf._ssh_run(cfg, "true", 5)
+        client = FakeClient.instance
+        check("SSH 调用成功", rc == 0, rc)
+        check("使用 RejectPolicy 而非自动信任", isinstance(client.policy, RejectPolicy),
+              type(client.policy).__name__)
+        check("加载系统 known_hosts", client.system_loaded)
+        check("加载配置指定的 known_hosts", len(client.host_files) == 1, client.host_files)
+    finally:
+        if old is None:
+            sys.modules.pop("paramiko", None)
+        else:
+            sys.modules["paramiko"] = old
+
+
 def main():
     for case in (
         case_config_missing,
@@ -176,6 +246,7 @@ def main():
         case_reader_fallback,
         case_both_fail,
         case_fetch_article_gate,
+        case_ssh_host_key_policy,
     ):
         case()
     print()

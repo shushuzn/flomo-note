@@ -7,7 +7,9 @@
 COVERS = ("round_ledger",)
 
 import importlib.util
+import json
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -57,8 +59,6 @@ check("全部关账后无拦截文案", RL.pending_block_message() == "", RL.pen
 
 # ⑦ 账本被倒序写入时，裁剪必须保留最新：旧实现直接切「最后 KEEP_CLOSED 条」，
 #    行序一反就会把刚关账的那一轮切掉，report_check 随后报「账本里没有这条素材」。
-import json
-
 _ledger = Path(os.environ["FLOMO_ROUND_LEDGER"])
 _rows = [
     {"url": f"https://example.com/old{i}", "article": "",
@@ -124,6 +124,33 @@ check("同一 id 重记不改最早的建卡时刻", RL.peek_creates()["MjcwNTY0
       RL.peek_creates())
 RL.clear_creates()
 check("clear_creates 清空留痕", RL.peek_creates() == {}, RL.peek_creates())
+
+# 并发保护：多个进程同时开账/记更新，锁内读改写不能互相覆盖。
+conc_dir = Path(tempfile.mkdtemp(prefix="round_ledger_conc_"))
+conc_ledger = conc_dir / "rounds.json"
+worker = (
+    "import sys; sys.path.insert(0, {scripts!r}); import round_ledger as RL; "
+    "RL.open_round({url!r}, ''); RL.record_update({mid!r})"
+)
+procs = []
+for i in range(16):
+    code = worker.format(scripts=str(ROOT / "scripts"),
+                         url=f"https://example.com/concurrent/{i}", mid=f"MID{i:02d}")
+    procs.append(subprocess.Popen(
+        [sys.executable, "-c", code],
+        env={**os.environ, "FLOMO_ROUND_LEDGER": str(conc_ledger)},
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ))
+outs = []
+for p in procs:
+    out, err = p.communicate(timeout=30)
+    outs.append((p.returncode, out, err))
+rows = RL._load(conc_ledger)["rounds"]
+ids = json.loads((conc_dir / "updates.json").read_text(encoding="utf-8"))["ids"]
+check("并发开账不丢记录（16 进程全部落账）", len(rows) == 16,
+      f"rows={len(rows)}, errors={[o for o in outs if o[0]][:2]}")
+check("并发更新留痕不丢 id（16 进程全部保留）", len(ids) == 16,
+      f"ids={len(ids)}")
 
 print("---")
 print("全部通过" if all(RESULTS) else "存在失败用例")

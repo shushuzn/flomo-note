@@ -93,7 +93,7 @@ def main():
     if blocked:
         return blocked
     ap = argparse.ArgumentParser()
-    ap.add_argument("--objects", default="", help="逗号分隔的对象清单（退出模式必填）")
+    ap.add_argument("--objects", default="", help="逗号分隔的对象清单（所有模式必填）")
     ap.add_argument("--url", required=True,
                     help="本轮素材链接（逗号分隔可多条）；关账凭它对应到抓取时开的轮次")
     ap.add_argument("--published", default="",
@@ -145,43 +145,54 @@ def main():
                   "确认本轮没有本体才写 `--bodies none`。", file=sys.stderr)
             return 1
         if bodies != ["none"]:
-            # 标题来源：线上走 verify_card 回读；离线用例用 FLOMO_TITLE_STUB 注入
+            # 标题来源：线上优先批量回读；离线用例用 FLOMO_TITLE_STUB 注入
             # （{"id": "标题"}），否则每跑一次校验都要联网，用例没法钉这条判据。
             stub = os.environ.get("FLOMO_TITLE_STUB")
+            from verify_card import card_concept as _concept
+            from verify_card import fetch_many as _fetch_many
             from verify_card import run as _vrun
-            titles = {}
-            for mid in published:
-                if stub:
-                    try:
-                        titles[mid] = (json.loads(stub).get(mid) or "").strip()
-                    except json.JSONDecodeError:
-                        print("[退出拦截] FLOMO_TITLE_STUB 不是合法 JSON", file=sys.stderr)
-                        return 1
-                    continue
+            titles: dict[str, str] = {}
+            if stub:
                 try:
-                    _checks, info = _vrun(mid)
-                except Exception as exc:  # noqa: BLE001  回读失败已在 verify 阶段报过，这里不重复判
-                    # 按 id 读不到 ≠ 卡片不存在：常见成因是 id 抄错一位（尾字符最像），
-                    # 少数是账号侧不可见。标题清点只认概念名，故用本轮声明的对象名
-                    # 逐个检索复核——命中同 id 说明卡在、读层有问题；命中别的 id 说明
-                    # 业务对象另有其卡（这时该核的是 id，不是重写）。
-                    info = None
-                    for cand in list(bodies) + list(objs):
-                        if cand == "none":
-                            continue
-                        try:
-                            _checks, info = _vrun(mid, hint=cand)
-                            break
-                        except Exception:  # noqa: BLE001
-                            continue
-                    if info is None:
-                        print(f"[退出拦截] 本体清点取不到卡片标题 {mid}：{exc}"
-                              f"\n  已按本轮对象名检索复核仍未命中。先逐字核对 id"
-                              f"（base64 尾部 3/z、6/y 最易抄混），再确认该卡是否在云端；"
-                              f"不得据此重写这张卡。",
-                              file=sys.stderr)
-                        return 1
-                titles[mid] = (info.get("second") or "").strip()
+                    stub_titles = json.loads(stub)
+                except json.JSONDecodeError:
+                    print("[退出拦截] FLOMO_TITLE_STUB 不是合法 JSON", file=sys.stderr)
+                    return 1
+                titles = {mid: (stub_titles.get(mid) or "").strip() for mid in published}
+            else:
+                try:
+                    batch = _fetch_many(published)
+                except Exception:  # noqa: BLE001 — 批量失败走下方逐张路径，保留单张诊断
+                    batch = {}
+                for mid in published:
+                    memo = batch.get(mid)
+                    if memo is not None:
+                        titles[mid] = _concept(memo).strip()
+                        continue
+                    try:
+                        _checks, info = _vrun(mid)
+                    except Exception as exc:  # noqa: BLE001  回读失败已在 verify 阶段报过，这里不重复判
+                        # 按 id 读不到 ≠ 卡片不存在：常见成因是 id 抄错一位（尾字符最像），
+                        # 少数是账号侧不可见。标题清点只认概念名，故用本轮声明的对象名
+                        # 逐个检索复核——命中同 id 说明卡在、读层有问题；命中别的 id 说明
+                        # 业务对象另有其卡（这时该核的是 id，不是重写）。
+                        info = None
+                        for cand in list(bodies) + list(objs):
+                            if cand == "none":
+                                continue
+                            try:
+                                _checks, info = _vrun(mid, hint=cand)
+                                break
+                            except Exception:  # noqa: BLE001
+                                continue
+                        if info is None:
+                            print(f"[退出拦截] 本体清点取不到卡片标题 {mid}：{exc}"
+                                  f"\n  已按本轮对象名检索复核仍未命中。先逐字核对 id"
+                                  f"（base64 尾部 3/z、6/y 最易抄混），再确认该卡是否在云端；"
+                                  f"不得据此重写这张卡。",
+                                  file=sys.stderr)
+                            return 1
+                    titles[mid] = (info.get("second") or "").strip()
             missing = [b for b in bodies if b not in titles.values()]
             if missing:
                 print(f"[退出拦截] 这些本体没有同名卡：{'、'.join(missing)}"

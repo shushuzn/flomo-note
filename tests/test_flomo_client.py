@@ -1106,6 +1106,44 @@ def run_refusal_cases():
           err is not None and err.status == 429 and "slow down" in err.body, str(err))
 
 
+def run_cache_invalidation_cases():
+    """统一清缓存入口：两套缓存都清；一套坏了不拦另一套。"""
+    calls = []
+
+    class _SG:
+        @staticmethod
+        def invalidate_read_caches():
+            calls.append("sop_gate")
+
+    class _TI:
+        @staticmethod
+        def invalidate_caches():
+            calls.append("tag_index")
+
+    class _BoomSG:
+        @staticmethod
+        def invalidate_read_caches():
+            raise RuntimeError("cache locked")
+
+    saved = {name: sys.modules.get(name) for name in ("sop_gate", "tag_index")}
+    try:
+        sys.modules["sop_gate"], sys.modules["tag_index"] = _SG, _TI
+        FC.invalidate_cloud_read_caches()
+        check("写云后统一清两套读缓存",
+              calls == ["sop_gate", "tag_index"], str(calls))
+
+        calls.clear()
+        sys.modules["sop_gate"] = _BoomSG
+        FC.invalidate_cloud_read_caches()
+        check("一套缓存清理失败仍清另一套", calls == ["tag_index"], str(calls))
+    finally:
+        for name, mod in saved.items():
+            if mod is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = mod
+
+
 if __name__ == "__main__":
     run_norm_cases()
     run_readback_cases()
@@ -1124,6 +1162,7 @@ if __name__ == "__main__":
     run_read_retry_cases()
     run_init_retry_cases()
     run_session_reuse_cases()
+    run_cache_invalidation_cases()
     print("---")
     print("全部通过" if all(RESULTS) else "存在失败用例")
     sys.exit(0 if all(RESULTS) else 1)
