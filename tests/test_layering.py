@@ -21,6 +21,8 @@
      已下沉到 `cli_util` 的东西，说明依赖本可以不存在。
   4. **导入即使用**：项目内的 import 必须在该文件里被用到。用不到的 import 就是
      一条没人需要的依赖，只是没人发现。
+  5. **校验状态封装**：外部脚本不得读写 `validate_memo` 的模块级 `ERR/WARN`，
+     必须走返回独立快照的 `inspect_content` / `inspect_gate`，避免共享可变状态。
 
 全部离线、纯源码扫描（ast），不执行被测模块。
 """
@@ -519,6 +521,33 @@ def run_test_cases_invoked():
           not missing, "；".join(missing) + "（定义了却没跑，全绿是空的）")
 
 
+
+def run_validate_memo_state_encapsulated():
+    """5) 外部脚本不得读写 validate_memo 的模块级 ERR/WARN。
+
+    这两个列表是命令行入口的打印缓冲，不是给调用方做「清空 → check → 读回」的 API。
+    共享可变列表会让并发校验互相污染，调用方也被迫了解校验器的内部存储。校验结果
+    只能经 `inspect_content` / `inspect_gate` 的独立快照取得。
+    """
+    known = _modules()
+    offenders = []
+    for name, path in known.items():
+        if name == "validate_memo":
+            continue
+        tree = _tree(path)
+        bindings = {bound for mod, bound, _node in _local_imports(tree, known)
+                    if mod == "validate_memo"}
+        if not bindings:
+            continue
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Attribute) and node.attr in ("ERR", "WARN")
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id in bindings):
+                offenders.append(f"{name}.py:{node.lineno} {node.value.id}.{node.attr}")
+    check("外部脚本不读写 validate_memo 模块级 ERR/WARN（只走 inspect 快照 API）",
+          not offenders, "；".join(offenders))
+
+
 def main():
     run_leaf_layer()
     run_no_cycle()
@@ -530,6 +559,7 @@ def main():
     run_no_library_exit()
     run_main_exit_propagated()
     run_test_cases_invoked()
+    run_validate_memo_state_encapsulated()
     print("---")
     print("全部通过" if all(RESULTS) else "存在失败用例")
     return 0 if all(RESULTS) else 1

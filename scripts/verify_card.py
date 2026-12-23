@@ -234,14 +234,12 @@ def run(memo_id: str, client=None, draft_path=None, hint=None):
                    and not _STRUCT_LABEL_LINE.match(second),
                    second[:60]))
 
-    # 形态检查同源于写前校验器：清空模块级列表后跑一遍。
+    # 形态检查同源于写前校验器：取纯快照，不读写其模块级 ERR/WARN。
     # 喂的是还原过渲染空行的正文——校验器按本地草稿形态写，标签行后紧跟概念名，
     # 直接喂云端原文会让每张合规卡都吃一条「第二行不应为空」的假提示。
-    VM.ERR.clear()
-    VM.WARN.clear()
-    VM.check(norm)
-    checks.append(("形态检查（复用 validate_memo）", not VM.ERR,
-                   "；".join(VM.ERR[:3]) if VM.ERR else ""))
+    shape = VM.inspect_content(norm)
+    checks.append(("形态检查（复用 validate_memo）", not shape["errors"],
+                   "；".join(shape["errors"][:3]) if shape["errors"] else ""))
 
     hits = PLACEHOLDER.findall(norm)
     checks.append(("无内容占位符残留（抽取未丢正文）", not hits,
@@ -295,7 +293,7 @@ def run(memo_id: str, client=None, draft_path=None, hint=None):
         "render_padded": render_padded,
         "draft_compared": bool(draft_path) and not degraded,
         "read_via": "search" if degraded else "batch_get",
-        "warnings": list(dict.fromkeys(VM.WARN)),
+        "warnings": list(dict.fromkeys(shape["warnings"])),
         # 人读全文用：已还原渲染层补的空行，形态与本地草稿一致（不是 _norm_body 那个
         # 丢空行/去空白的比对口径——那个只用来判等，拿去打印会把排版压成一坨）。
         # main 会把它从 --json 输出里摘掉，免得自动化消费方平白多背一份全文。

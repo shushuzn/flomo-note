@@ -129,9 +129,6 @@ TAG_DEFAULT_LIMIT = 200
 EXCERPT_CHARS = 200
 # 流程闸门的执行时限（秒）：闸门内部要现查云端若干次，给足但不容无限等。
 GATE_TIMEOUT = 300
-# validate_memo 的 ERR/WARN 是模块级列表；控制台多线程并发校验时必须在同一把锁里
-# 「清空 → 校验 → 快照」，否则两个请求的结果会互相混入，误报/漏报格式闸门。
-_GATE_LOCK = threading.Lock()
 
 
 def _write_draft_file(kind: str, text: str) -> Path:
@@ -660,15 +657,13 @@ class CloudReader:
     # ---- 写入（格式闸门 + 流程闸门 + 回读验收） --------------------------- #
     @staticmethod
     def check_card(content: str) -> dict:
-        """格式自检：委托 `validate_memo.check()`，本模块不另写一份口径。
+        """格式自检：委托 `validate_memo.inspect_content()`，本模块不另写一份口径。
 
-        `errors` 非空即不得写云（ERR 阻断），`warnings` 只提示、不阻塞。
+        `errors` 非空即不得写云（ERR 阻断），`warnings` 只提示、不阻塞。每次校验
+        返回独立快照，不碰模块级状态，因此多线程并发无需外部锁。
         """
-        with _GATE_LOCK:
-            _vm.ERR.clear()
-            _vm.WARN.clear()
-            _vm.check(content or "")
-            errs, warns = list(_vm.ERR), list(_vm.WARN)
+        result = _vm.inspect_content(content or "")
+        errs, warns = result["errors"], result["warnings"]
         sig = memo_signature(content or "") or {}
         return {
             "ok": not errs,
@@ -681,11 +676,7 @@ class CloudReader:
     @staticmethod
     def gate_state(content: str) -> dict:
         """流程闸门凭证状态：只看现有凭证，不生成、不改动。"""
-        with _GATE_LOCK:
-            _vm.ERR.clear()
-            _vm.WARN.clear()
-            _vm.check_gate(content or "")
-            errs = list(_vm.ERR)
+        errs = _vm.inspect_gate(content or "")["errors"]
         return {"ok": not errs, "errors": errs}
 
     def run_gate(

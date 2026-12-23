@@ -26,6 +26,9 @@ import json
 import re
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -40,6 +43,12 @@ from memo_util import (
 
 ERR: list[str] = []
 WARN: list[str] = []
+
+# 模块级 ERR/WARN 保留给命令行入口与旧调用方；纯快照 API（inspect_content /
+# inspect_gate）用 ContextVar 捕获本次校验的追加项，调用方不再碰全局列表，也不会
+# 因并发请求互相污染。空列表必须与「未绑定」区分开，故不能写成 `sink or ERR`。
+_ERR_SINK: ContextVar[list[str] | None] = ContextVar("validate_memo_err", default=None)
+_WARN_SINK: ContextVar[list[str] | None] = ContextVar("validate_memo_warn", default=None)
 
 # 单卡正文（含标签段）字数上限，与 SKILL「卡片格式」承诺的硬限一致。
 MAX_MEMO_CHARS = 20000
@@ -197,12 +206,50 @@ def _unsupported_tags_in(s: str) -> list[str]:
     return found
 
 
+def _errors() -> list[str]:
+    sink = _ERR_SINK.get()
+    return ERR if sink is None else sink
+
+
+def _warnings() -> list[str]:
+    sink = _WARN_SINK.get()
+    return WARN if sink is None else sink
+
+
 def err(msg: str) -> None:
-    ERR.append(msg)
+    _errors().append(msg)
 
 
 def warn(msg: str) -> None:
-    WARN.append(msg)
+    _warnings().append(msg)
+
+
+@contextmanager
+def _capture() -> Iterator[tuple[list[str], list[str]]]:
+    """捕获本次校验的 ERR/WARN，不读写模块级列表（线程/上下文隔离）。"""
+    errs: list[str] = []
+    warns: list[str] = []
+    err_token = _ERR_SINK.set(errs)
+    warn_token = _WARN_SINK.set(warns)
+    try:
+        yield errs, warns
+    finally:
+        _ERR_SINK.reset(err_token)
+        _WARN_SINK.reset(warn_token)
+
+
+def inspect_content(content: str | None) -> dict[str, list[str]]:
+    """纯快照式格式自检；不改动模块级 ERR/WARN，调用方按返回值判断。"""
+    with _capture() as (errs, warns):
+        check(content)
+    return {"errors": list(errs), "warnings": list(warns)}
+
+
+def inspect_gate(content: str) -> dict[str, list[str]]:
+    """纯快照式流程闸门校验；不改动模块级 ERR/WARN，调用方按返回值判断。"""
+    with _capture() as (errs, _warns):
+        check_gate(content)
+    return {"errors": list(errs)}
 
 
 def concept_name_index(lines: list[str]) -> int | None:
@@ -1304,10 +1351,11 @@ def _check_relative_time(lines: list[str]) -> None:
     状态还是今天的状态——这不是措辞问题，是把会过期的判断伪装成不会过期的事实。
     """
     # 整卡已经判错时不再叠加时效提示：门已经关上，再加一条措辞建议只是噪音。
-    if ERR:
+    current_errs = _errors()
+    if current_errs:
         return
     # 已判错的行同样跳过。
-    flagged = {int(m.group(1)) for e in ERR if (m := re.match(r"^第 (\d+) 行", e))}
+    flagged = {int(m.group(1)) for e in current_errs if (m := re.match(r"^第 (\d+) 行", e))}
     for i, ln in enumerate(lines[2:], start=3):
         if not ln.strip() or i in flagged:
             continue

@@ -92,13 +92,7 @@ def audit_one(content: str) -> list[str]:
     content = _plain(content)
     reasons: list[str] = []
     concept = _concept(content)
-    # validate_memo.check 只往模块级 ERR / WARN 追加、不返回值：先清空再取，避免上一张卡的判错串进本卡。
-    validate_memo.ERR.clear()
-    validate_memo.WARN.clear()
-    validate_memo.check(content)
-    errs = list(validate_memo.ERR)
-    validate_memo.ERR.clear()
-    validate_memo.WARN.clear()
+    errs = validate_memo.inspect_content(content)["errors"]
     for e in errs:
         reasons.append(f"细则:{e}")
     core = re.sub(r"[（(].*?[)）]", "", concept).strip()

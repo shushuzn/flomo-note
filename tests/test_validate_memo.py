@@ -1047,6 +1047,42 @@ def run_cluster_binding_cases():
     return ok
 
 
+def run_snapshot_api_cases():
+    """inspect_content / inspect_gate 返回独立快照，且不污染模块级 ERR/WARN。"""
+    good = "#数学/泛函方程\n某概念\n\n要点：\n- 内容一\n"
+    bad = "#数学/泛函\n#这不是概念名\n\n正文。\n\n\n要点：\n- 占位对象：占位要点\n"
+    warned = "#数学/泛函方程\n某概念\n\n要点：\n- | 项目 | 值 |\n"
+    VM.ERR.clear()
+    VM.WARN.clear()
+    VM.ERR.append("sentinel-err")
+    VM.WARN.append("sentinel-warn")
+    good_res = VM.inspect_content(good)
+    bad_res = VM.inspect_content(bad)
+    warn_res = VM.inspect_content(warned)
+    gate_res = VM.inspect_gate(bad)
+    unchanged = VM.ERR == ["sentinel-err"] and VM.WARN == ["sentinel-warn"]
+    cases = [
+        ("合法正文无错无警", good_res["errors"] == [] and good_res["warnings"] == []),
+        ("非法正文返回错误", len(bad_res["errors"]) > 0),
+        ("警告卡返回警告", len(warn_res["warnings"]) > 0),
+        ("闸门失败返回错误", len(gate_res["errors"]) > 0),
+        ("调用期间模块级 ERR/WARN 原样保留", unchanged),
+    ]
+    ok = True
+    for label, same in cases:
+        ok &= same
+        print(f"{'PASS' if same else 'FAIL'}  snapshot {label}")
+    VM.ERR.clear()
+    VM.WARN.clear()
+    VM.check(bad)
+    legacy_ok = len(VM.ERR) > 0
+    VM.ERR.clear()
+    VM.WARN.clear()
+    ok &= legacy_ok
+    print(f"{'PASS' if legacy_ok else 'FAIL'}  旧入口 check() 仍写模块级 ERR")
+    return ok
+
+
 if __name__ == "__main__":
     results = [run_case(*c) for c in CASES]  # 不用 all() 短路，需跑完全部用例
     results.append(run_loader_cases())
@@ -1056,6 +1092,7 @@ if __name__ == "__main__":
     results.append(run_no_gate_auth_cases())
     results.append(run_gate_expiry_cases())
     results.append(run_cluster_binding_cases())
+    results.append(run_snapshot_api_cases())
     print("---")
     print("全部通过" if all(results) else "存在失败用例")
     sys.exit(0 if all(results) else 1)
