@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """dedup.py 的离线回归用例（不联网）。
 
-用假客户端驱动：钉住「每关键词单独调一次」「id 去重」「batch 不超过 10 张」
+用假客户端驱动：钉住「每关键词单独调一次」「id 去重」「batch 不超过 5 张」
 「失败不当无命中」这些机械口径。
 退出码 0 = 全部通过。
 """
@@ -106,9 +106,13 @@ def test_id_dedup_and_batching():
     )
     code, out, _err = run(["--keywords", "甲", "--max-full", "20"], client)
     batches = [c for c in client.calls if c[0] == "memo_batch_get"]
+    sizes = [len(b[1]["ids"]) for b in batches]
+    fetched = [mid for b in batches for mid in b[1]["ids"]]
+    # 多批并发发出，线程完成顺序不固定；只钉每批上限、批次数与全量覆盖，不钉调用顺序。
     check("12 张卡按每批 ≤5 分三批取全文",
-          [len(b[1]["ids"]) for b in batches] == [5, 5, 2],
-          [len(b[1]["ids"]) for b in batches])
+          len(sizes) == 3 and max(sizes) <= 5 and sorted(sizes) == [2, 5, 5]
+          and sorted(fetched) == ids,
+          sizes)
     check("去重后汇总 12 张", "[汇总] 唯一卡 12 张" in out, out[-200:])
     check("退出码 0（批处理路）", code == 0, code)
 

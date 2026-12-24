@@ -2,6 +2,7 @@
 
 ## [未发布]
 
+- `test_dedup` 的批次断言改为不依赖并发调用顺序：`dedup` 多批全文并发发出后，线程完成顺序不稳定（CI 3.13 实测返回 `[5, 2, 5]`），原用例钉死 `[5, 5, 2]` 导致随机失败；现改为校验三批、每批 ≤5 张且全量 id 恰好覆盖一次。
 - `validate_memo` 新增上下文隔离的 `inspect_content` / `inspect_gate` 快照接口：`console_cloud`、`verify_card`、`legacy_audit` 不再读写模块级 `ERR/WARN`，控制台移除全局校验锁；分层用例新增「外部脚本不得碰校验全局状态」约束。
 - `publish` 的要点保留判定由对称相似度改为「旧要点被新句覆盖的比例」：给旧要点补新事实导致句子变长时不再误报整条丢失，并补扩写合并回归用例。
 - `verify_card.fetch_many` 按批量接口上限分批回读；`exit_confirm` 与 `report_check` 改用批量路径，缺失 id 再逐张回退，减少重复云端请求。
