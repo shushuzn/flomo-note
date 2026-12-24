@@ -2,7 +2,7 @@
 
 > 极简云端卡片笔记技能 — 把网页、文章、想法整理成一条条 flomo memo，直接写入云端账号。
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![CI](https://github.com/shushuzn/flomo-note/actions/workflows/ci.yml/badge.svg)](https://github.com/shushuzn/flomo-note/actions/workflows/ci.yml)
 
@@ -417,6 +417,6 @@ graph LR
 
 ## License
 
-MIT License — 见 [LICENSE](LICENSE) 文件。
+MITNC-1.1 — 见 [LICENSE](LICENSE) 文件。
 
 此前徽章曾指向一个不存在的文件（属错误陈述），现 `LICENSE` 已补齐，徽章与文件一致。
