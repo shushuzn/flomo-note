@@ -1307,7 +1307,11 @@ def _check_bracket_signature(lines: list[str]) -> None:
             m = _DATE_PREFIX.match(inner)
             if m and m.end() < len(inner):
                 rest = inner[m.end():].strip()
-                if rest and not _DATE_REMAINDER_OK.match(rest) and len(rest) <= 14:
+                _content_time = re.search(
+                    r"(?:中报|年报|半年报|季报|财报|口径|上半年|下半年|全年"
+                    r"|前三季度|亿元|毛利率|营收|净利|同比|环比|披露|爆款)", rest)
+                if (rest and not _DATE_REMAINDER_OK.match(rest)
+                        and not _content_time and len(rest) <= 14):
                     err(f"第 {i} 行括号内是「日期 + 名称」署名「{grp.strip()}」——"
                         f"只保留时点（年月），名称删掉（H15）")
                     bracket_hit = True
