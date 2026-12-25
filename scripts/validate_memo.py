@@ -717,7 +717,7 @@ def _check_post_card_mark(lines: list[str]) -> None:
     if not name or not _is_cadre_material(lines):
         return
     core = re.sub(r"[（(].*?[)）]", "", name).strip()
-    if not any(t in core for t in ROLE_SUFFIX_TOKENS):
+    if not core.endswith(ROLE_SUFFIX_TOKENS):
         return
     content_has = "\n".join(lines)
     if "被查" in content:
@@ -756,7 +756,7 @@ def _role_card_core(lines: list[str]) -> str | None:
     if not name or not _is_cadre_material(lines):
         return None
     core = re.sub(r"[（(].*?[)）]", "", name).strip()
-    if not any(t in core for t in ROLE_SUFFIX_TOKENS):
+    if not core.endswith(ROLE_SUFFIX_TOKENS):
         return None
     return core
 
