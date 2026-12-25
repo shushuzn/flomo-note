@@ -1265,8 +1265,11 @@ _DATE_PREFIX = re.compile(
 _DATE_REMAINDER_OK = re.compile(
     r"^(?:发布|上线|推出|生效|实施|修订|改版|版|赛季|财年|起|至今|以来|之前|之后|前后"
     r"|出任|任职|当选|卸任|离任|调任|转任|接任|履新|不再担任|届满"
+    r"|被查|在任|现任"
     r"|任(?![A-Za-z0-9\u4e00-\u9fff]))"
 )
+# 任期区间（`某年—某年，被查`）后接任职状态，属在任记录内容。
+_DATE_RANGE_STATUS = re.compile(r"^20\d{2}.*[—–~至到-].*20\d{2}.*[，,]\s*(?:被查|在任|现任)\s*$")
 _ATTRIB_TAIL = re.compile(r"(?:测算|估算|统计|分析|披露|挖出|整理|盘点|实测)$")
 
 
@@ -1296,7 +1299,10 @@ def _check_bracket_signature(lines: list[str]) -> None:
                 bracket_hit = True
                 continue
             # 年区间（`（2026—2030年）`）是内容里的时间跨度，不是署名。
-            if re.search(r"20\d{2}\s*[-–—~至到]\s*20\d{2}", inner):
+            if re.search(r"20\d{2}\s*年?\s*[-–—~至到]\s*20\d{2}\s*年?", inner):
+                continue
+            # 任期区间后接「被查 / 在任」是职务卡在任记录，不是署名。
+            if _DATE_RANGE_STATUS.match(inner):
                 continue
             m = _DATE_PREFIX.match(inner)
             if m and m.end() < len(inner):
