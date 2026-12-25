@@ -45,6 +45,12 @@ _OPTS = [
 _APPOINT_RE = re.compile(r"(?<![主责信])任(?!务|天堂|何|性|期)|当选|履新|接任|卸任|调任|出任")
 # 干部簇标签：音译名的「名·姓」形态只在这一簇里读成人名卡，避免误伤译名机构。
 _CADRE_TAGS = ("人事", "反腐", "统战", "干部")
+# 带省级地名的「A·B」多是活动/品牌名（如「寻美江西·橙乡有约」），不是音译人名。
+_CN_REGION_RE = re.compile(
+    r"北京|天津|上海|重庆|河北|山西|辽宁|吉林|黑龙江|江苏|浙江|安徽|福建|江西|山东|"
+    r"河南|湖北|湖南|广东|海南|四川|贵州|云南|陕西|甘肃|青海|台湾|内蒙古|广西|西藏|"
+    r"宁夏|新疆|香港|澳门"
+)
 
 
 def _concept(content: str) -> str:
@@ -99,7 +105,7 @@ def audit_one(content: str) -> list[str]:
     if core and _APPOINT_RE.search(core):
         reasons.append("事件名: 概念名带任职动作，应换成职务名")
     cadre = any(t in content.splitlines()[0] for t in _CADRE_TAGS)
-    if core and cadre and "·" in core:
+    if core and cadre and "·" in core and not _CN_REGION_RE.search(core):
         reasons.append("人名题: 概念名是音译姓名，应换成职务名")
     if cadre and core and re.fullmatch(r"[\u4e00-\u9fff·]{2,6}", core) and \
             core[0] in validate_memo.COMMON_SURNAMES and \
