@@ -35,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from memo_util import (
     body_hash,
     find_truncation,
+    has_tag_token,
     memo_signature,
     roundup_hits,
     signature_key,
@@ -683,7 +684,7 @@ def _is_cadre_material(lines: list[str]) -> bool:
     content = "\n".join(lines)
     if UNDER_INVESTIGATION_RE.search(content):
         return True
-    return any(t in lines[0] for t in LEADER_CADRE_TAG_TOKENS)
+    return has_tag_token(lines[0], LEADER_CADRE_TAG_TOKENS)
 
 
 def _check_under_investigation_name(lines: list[str]) -> None:

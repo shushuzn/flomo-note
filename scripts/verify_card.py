@@ -44,7 +44,7 @@ sys.path.insert(0, str(_SCRIPTS))
 import cli_util as CLI  # noqa: E402
 import flomo_client as FC  # noqa: E402
 import validate_memo as VM  # noqa: E402
-from memo_util import find_truncation  # noqa: E402
+from memo_util import find_truncation, undo_render_blank  # noqa: E402
 
 # 抽取器丢公式时留下的占位符（arXiv HTML 抽取的已知失败形态）：
 # 正文里成片出现即说明抽取坏了，卡片只能靠摘要写成，属降级例外。
@@ -87,11 +87,7 @@ def _undo_render_blank(content: str):
     `FC._norm_body`：丢空行、还原转义、去行内水平空白，与写路径
     `readback_check` 同源。
     """
-    lines = content.split("\n")
-    if (len(lines) > 2 and lines[0].strip().startswith("#")
-            and not lines[1].strip() and lines[2].strip()):
-        return "\n".join(lines[:1] + lines[2:]), True
-    return content, False
+    return undo_render_blank(content)
 
 
 def _default_client():

@@ -32,7 +32,7 @@ from flomo_client import (  # noqa: E402
     _result_memos,
     load_token,
 )
-from memo_util import memo_signature  # noqa: E402
+from memo_util import has_tag_token, memo_signature, undo_render_blank  # noqa: E402
 
 _OPTS = [
     Opt("--tag", "tag", default="", hint="按标签体检一簇存量卡"),
@@ -68,7 +68,9 @@ def _plain(content: str) -> str:
     # 「标签段后多空行」。云端存储的形态就是标签行末尾挂一个 `<br>`。
     content = re.sub(r"<br\s*/?>\n", "\n", content)
     content = re.sub(r"\n<br\s*/?>", "\n", content)
-    return re.sub(r"<br\s*/?>", "\n", content)
+    content = re.sub(r"<br\s*/?>", "\n", content)
+    content, _ = undo_render_blank(content)
+    return content
 
 
 def _chunks(items: list[str], size: int) -> list[list[str]]:
@@ -104,7 +106,7 @@ def audit_one(content: str) -> list[str]:
     core = re.sub(r"[（(].*?[)）]", "", concept).strip()
     if core and _APPOINT_RE.search(core):
         reasons.append("事件名: 概念名带任职动作，应换成职务名")
-    cadre = any(t in content.splitlines()[0] for t in _CADRE_TAGS)
+    cadre = has_tag_token(content.splitlines()[0], _CADRE_TAGS)
     if core and cadre and "·" in core and not _CN_REGION_RE.search(core):
         reasons.append("人名题: 概念名是音译姓名，应换成职务名")
     if cadre and core and re.fullmatch(r"[\u4e00-\u9fff·]{2,6}", core) and \

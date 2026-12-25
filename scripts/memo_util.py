@@ -31,6 +31,26 @@ def strip_trailing_br(line: str | None) -> str:
     return _TRAILING_BR.sub("", line or "")
 
 
+def undo_render_blank(content: str) -> tuple[str, bool]:
+    """还原渲染层在标签段后补的那一个空行。返回 (正文, 是否还原过)。
+
+    只删这一处，且同时满足首行是标签段、第二行空、第三行非空；正文里的空行不碰。
+    """
+    lines = content.split("\n")
+    if (len(lines) > 2 and lines[0].strip().startswith("#")
+            and not lines[1].strip() and lines[2].strip()):
+        return "\n".join(lines[:1] + lines[2:]), True
+    return content, False
+
+
+def has_tag_token(tag_line: str, tokens: tuple[str, ...] | list[str]) -> bool:
+    """标签段是否含完整标签路径片段，避免「残疾人事业」被子串「人事」误命中。"""
+    return any(
+        re.search(rf"(?:^|[\s#/]){re.escape(token)}(?=$|[\s#/])", tag_line or "")
+        for token in tokens
+    )
+
+
 def memo_signature(content: object) -> dict[str, str] | None:
     """返回 {"tagline","concept"} 或 None。
 
