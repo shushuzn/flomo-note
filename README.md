@@ -98,7 +98,7 @@ flomo-note/
 
 | 文件 | 职责 |
 |------|------|
-| `cli_util.py` | 命令行契约的叶子层：`Opt`/`parse_options`（缺值 / 重复 / 未知三态分开报）、`int_arg`/`float_arg`（越界不夹取）、`cli_entry`（各脚本统一的失败出口，`errors=` 显式声明本脚本预期的失败类型）。**只依赖标准库、不 import 任何项目内模块**——纯本地脚本（如 `fetch_article.py`）因此不必牵出云端通道 |
+| `cli_util.py` | 命令行契约的叶子层：`Opt`/`parse_options`（缺值 / 重复 / 未知三态分开报）、`int_arg`/`float_arg`（越界不夹取）、`cli_entry`（各脚本统一的失败出口，`errors=` 显式声明本脚本预期的失败类型）、`write_json`（同目录临时文件 + `os.replace` 原子写 JSON，失败保留旧文件并清理临时文件）。**只依赖标准库、不 import 任何项目内模块**——纯本地脚本（如 `fetch_article.py`）因此不必牵出云端通道 |
 | `memo_util.py` | 卡片签名 / 正文指纹 / 检索关键词 / 标签拆分的唯一实现（多处共用，改动影响面最大） |
 | `net_util.py` | 出网通道的唯一实现：环境代理失败自动转直连，并判定「请求是否可能已发出」。抓取 / 写云 / 体检共用一份判据，避免「一个说通、一个说不通」 |
 | `flomo_client.py` | flomo MCP 调用唯一入口：握手、协议发现、写后回读验收；读工具遇 5xx 退避重发，遇 429 自动退避 1 秒重试一次（与 5xx 三次额度独立计数，不会互相挤占），写工具不自动重发。**只管通道**：命令行解析在 `cli_util.py`、卡片语义在 `memo_util.py`，改这两层不必动它 |
@@ -107,7 +107,7 @@ flomo-note/
 | `search_web.py` | 检索核验**兜底**通道（第 2 步；环境自带搜索可用时不用它）：逐路尝试引擎，按「查询词块是否真出现在标题/摘要里」判定这一路可信，不信即换下一路；全不信非 0 退出，绝不把空结果当「查过了」。`--engines sogou_wechat` 走搜狗微信搜索做公众号候选发现（免登录、免费），结果链接是 `/link` 跳转页，**不是微信正文直链**，不能当正文来源。`--json` 落原始结果与真实 `search_url` 供写 `verify.json`；`--import` 既收 JSON 结果数组，也收平台回包原始文本（自动提取 URL 与相邻行标题）直接落回执 |
 | `source_hunt.py` | 只给主题词/术语时的自动取源（第 1 步检索分支）：`search_web` 现搜 → 按结果顺序逐条真抓、抽正文 → 只收「术语词块出现在正文且长度过阈」的那条 → 落 `_tmp/` 并开账。`--engines` 可指定发现入口（如 `sogou_wechat`），但搜狗微信结果仍是跳转页，抓不到正文就记原因换下一条。全不过则非 0 并逐条点名被否原因，**不把检索推回用户** |
 | `netdoctor.py` | 出网通道体检：逐通道真发请求并给出下一步命令，替代手写 `curl -x` 猜端口 |
-| `tag_index.py` | 标签按顶层现采的唯一实现：`tag_tree` 封顶 1000 条而全库已过千，判定路改为逐顶层 `prefix` 取（每簇完整返回），`prefix` 区分大小写、`tag_search` 不敏感故取空时复核写法。`tagcheck` / `sop_gate` / `scan_truncated` 共用 |
+| `tag_index.py` | 标签按顶层现采的唯一实现：`tag_tree` 封顶 1000 条而全库已过千，判定路改为逐顶层 `prefix` 取（每簇完整返回），`prefix` 区分大小写、`tag_search` 不敏感故取空时复核写法。`tagcheck` / `sop_gate` / `scan_truncated` 共用；标签搜索内存缓存与落盘缓存均按两小时过期，`invalidate_caches()` 当场清空两层 |
 | `tagcheck.py` | 标签树现采 + 存在性 / 严格两级 / 同顶层兄弟二级 / 只差空白·全半角·大小写的近义名（判据同写前闸门；按顶层取，簇自身取不全即非 0 退出） |
 | `mcp_contract.py` | 核对 `flomo_client.FLOMO_MCP_TOOLS` 与云端 `tools/list` 是否一致：工具集合、每个工具的参数名、必填项三样逐项比，有漂移非 0 退出。抄本是给外部审计看的事实来源，服务端加参数/去工具时它不会自己变（`additionalProperties: false` 下照旧抄本传参会被拒），改完抄本就跑它 |
 | `legacy_audit.py` | 旧卡体检（第 10 步）：按标签簇或点名 id 取全文，跑当前细则与「事件名 / 人名题」两条干部判据；输出按「本轮卡 / 存量事件名 / 存量人名 / 存量格式」分层（本轮 id 默认取最近一次建卡关账，也可用 `--current` 指定），有待修退出 1；`--tag` 按日期游标分页（单页上限 50），`--end-date YYYY-MM-DD` 只扫该日（含）之前便于分段续扫，截止日内命中超 `--limit` 时提示调大 `--limit` 而非重复同日期命令；`--auto-page` 按 `--limit` 自动按日期游标续扫到穷尽，同日超单页仍标 `[截断]` 退出 2；达到 `--limit` 仍未扫完或同日超单页游标无法前进会提示 `[截断]` 并退出 2，有待修优先退出 1，完整且干净退出 0，据此当轮修卡（H22b）。存量格式支持 `--fix-preview` 只读查看机械修复清单（缺「要点：」、粘连要点、加粗/斜体/删除线/反引号、水平分隔线、裸状态行），`--fix-apply --confirm-fix` 才写云并逐张回读验收，修后新增或未减少 ERR 的改动整体回退 |
@@ -146,8 +146,8 @@ flomo-note/
 | `run_tests.sh` | 跑 `tests/` 下全部用例与上述自检；CI 与本地共用这一条命令 |
 | `run_ci.sh` | 本地复现 CI 的四个阶段（ruff → 用例 → mypy → pytest+覆盖率），命令与 `ci.yml` 逐条对齐、由 `tests/test_run_ci.py` 挡漂移。缺开发期工具时非 0 退出而非静默少跑一道 |
 | `run_audit.sh` / `audit_skill.sh` | 技能文档结构审计（`run_audit.sh` 包好环境，勿手搓后者） |
-| `scan_qualified_concepts.py` / `scan_concept_duplication.py` | 存量取证：统计概念名里的切片限定、找「同一对象被切成多张卡」的实例（只读，不写云）；取数统一走 `search_memos_paged` 并按卡片 tags 精确过滤，`--full` 未取尽时退出码 2，`scan_concept_duplication` JSON 含 `mode/scanned/truncated_tags` |
-| `scan_truncated.py` | 存量取证：找正文被「检索回包截断版」覆盖过的卡（正文中段缺一段）。候选只从检索回包取 id（按日期游标翻页，`--limit 0` 默认每标签取尽，并按卡片 tags 精确过滤），判定只看 `memo_batch_get` 的真实正文；取不回正文、达到显式 `--limit` 未取尽、同日游标无法前进或顶层标签树补全不全时都明说扫描不完整并退出码 2，不把「没读到」报成干净；`--json` 原子写入，失败/缺失/截断分支同样落盘并含 `failed/truncated` |
+| `scan_qualified_concepts.py` / `scan_concept_duplication.py` | 存量取证：统计概念名里的切片限定、找「同一对象被切成多张卡」的实例（只读，不写云）；取数统一走 `search_memos_paged` 并按卡片 tags 精确过滤，`--full` 未取尽时退出码 2，结果 JSON 经 `cli_util.write_json` 原子落盘，`scan_concept_duplication` JSON 含 `mode/scanned/truncated_tags` |
+| `scan_truncated.py` | 存量取证：找正文被「检索回包截断版」覆盖过的卡（正文中段缺一段）。候选只从检索回包取 id（按日期游标翻页，`--limit 0` 默认每标签取尽，并按卡片 tags 精确过滤），判定只看 `memo_batch_get` 的真实正文；取不回正文、达到显式 `--limit` 未取尽、同日游标无法前进或顶层标签树补全后最终条数不足 `total`、回包缺 `total` 或补全不全时都明说扫描不完整并退出码 2，不把「没读到」报成干净；`--json` 原子写入，失败/缺失/截断分支同样落盘并含 `failed/truncated` |
 | `scan_rule_lines.py` | 存量取证：找正文里还有水平分隔线（`---` / `* * *` / `___`）的卡。卡面只有标签段、概念名、要点三块，分隔线属格式违规且会让写后回读被判「不一致」；候选按标签枚举取 id（默认 `--limit 0` 按日期游标翻页取尽并按卡片 tags 精确过滤）、判定只看真实正文，标签树不全、显式 limit 未取尽或同日游标卡死都记入 `truncated/failed`、退出码 2，`--json` 始终包含这些问题字段 |
 | `push_skill.sh` | 文档改动强制推送（提交 + 推送 + 远端回读核对）。`--tag <标签名>` 只推那一个标签，走同一套通道与回读——本机可用通道只有 SSH 与 HTTPS+隧道两条，手搓 `git push` 会撞同一段 TLS 中断 |
 | `sync_skill.sh` | 把仓库 `SKILL.md` 同步到实际被加载的技能目录；`--check` 只比对（审计用），不一致即非 0 |

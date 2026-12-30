@@ -713,7 +713,7 @@ def run_cache_invalidate_cases():
     t2.write_text("{}", encoding="utf-8")
     saved2 = (tag_index._CACHE_PATH, tag_index._SEARCH_CACHE_PATH)
     tag_index._CACHE_PATH, tag_index._SEARCH_CACHE_PATH = t1, t2
-    tag_index._SEARCH_MEM[(("x", 5))] = ["a"]
+    tag_index._SEARCH_MEM[(("x", 5))] = (["a"], 0)
     try:
         tag_index.invalidate_caches()
         check("改标签后清标签树与标签名缓存",

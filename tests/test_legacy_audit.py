@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import legacy_audit
 from cli_util import UsageError
+from flomo_client import FlomoError
 
 COVERS = ("legacy_audit",)
 
@@ -384,7 +385,41 @@ def test_fix_preview_and_apply_cases():
            and "正文已变化" in err5.getvalue())
     print(("PASS" if ok5 else "FAIL") + "  写前重读发现正文已变化即跳过不覆盖"
           + ("" if ok5 else f"  <- rc={rc5}, updates={c5.updates}, err={err5.getvalue()[:240]}"))
-    return ok1 and ok2 and ok3 and ok4 and ok5
+
+    class BatchFixClient:
+        def __init__(self, rows, fail_ids):
+            self.rows = dict(rows)
+            self.fail_ids = set(fail_ids)
+            self.updates = []
+
+        def tool(self, name, args=None):
+            args = dict(args or {})
+            if name == "memo_batch_get":
+                want = args.get("ids") or []
+                return {"structuredContent": {"memos": [
+                    {"id": mid, "content": self.rows[mid]} for mid in want if mid in self.rows]}}
+            if name == "memo_update":
+                mid = args["id"]
+                self.updates.append(dict(args))
+                if mid in self.fail_ids:
+                    raise FlomoError("模拟写入超时")
+                self.rows[mid] = args["content"]
+                return {"structuredContent": {"id": mid}}
+            raise AssertionError(name)
+
+    c6 = BatchFixClient({"A": dirty, "B": dirty}, fail_ids={"A"})
+    out6, err6 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out6), contextlib.redirect_stderr(err6):
+        rc6 = legacy_audit.main(["--ids", "A,B", "--current", "A",
+                                 "--fix-apply", "--confirm-fix"], client=c6)
+    ok6 = (rc6 == 1 and [u["id"] for u in c6.updates] == ["A", "B"]
+           and "[失败] A" in err6.getvalue() and "禁止直接重发" in err6.getvalue()
+           and "[已修复] B" in out6.getvalue()
+           and "成功 1 张，失败 1 张" in out6.getvalue()
+           and c6.rows["A"] == dirty and legacy_audit.audit_one(c6.rows["B"]) == [])
+    print(("PASS" if ok6 else "FAIL") + "  单张写异常不中断整批且提示先回读确认"
+          + ("" if ok6 else f"  <- rc={rc6}, updates={c6.updates}, out={out6.getvalue()[-200:]}, err={err6.getvalue()[:200]}"))
+    return ok1 and ok2 and ok3 and ok4 and ok5 and ok6
 
 
 def run_case(name, content, want):

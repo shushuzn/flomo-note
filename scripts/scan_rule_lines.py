@@ -26,16 +26,17 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import validate_memo  # noqa: E402
-from cli_util import Opt, UsageError, cli_entry, force_utf8, parse_options  # noqa: E402
-from flomo_client import FlomoClient, FlomoError, load_token  # noqa: E402
-from memo_util import memo_signature  # noqa: E402
-from scan_truncated import (  # noqa: E402
-    all_tags,
-    fetch_all,
-    scan_tag_ids,
-    split_list,
+from cli_util import (  # noqa: E402
+    Opt,
+    UsageError,
+    cli_entry,
+    force_utf8,
+    parse_options,
     write_json,
 )
+from flomo_client import FlomoClient, FlomoError, load_token  # noqa: E402
+from memo_util import memo_signature  # noqa: E402
+from scan_truncated import all_tags, fetch_all, scan_tag_ids, split_list  # noqa: E402
 
 MAX_LIMIT = 50
 

@@ -17,13 +17,12 @@
   2  参数写错 / 标签文件不存在 / 有标签簇取数失败 / --full 有簇未取尽
      （结论只在已取到的卡里成立）
 """
-import json
 import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cli_util import Opt, UsageError, cli_entry, parse_options
+from cli_util import Opt, UsageError, cli_entry, parse_options, write_json
 from flomo_client import FlomoClient, FlomoError
 from memo_util import slice_qualifiers
 from scan_qualified_concepts import collect_memos, concept_of, resolve_tags
@@ -127,14 +126,13 @@ def main(argv=None, client=None):
         out = Path(ns["json_out"])
     else:
         out = Path(__file__).resolve().parent.parent / "_tmp" / "concept_dupes.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({
+    write_json(out, {
         "mode": "full" if ns["full"] else "sample",
         "scanned": len(seen),
         "failed_tags": failed,
         "truncated_tags": truncated,
         "dupes": dupes,
-    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    }, indent=2)
     print("\n" + "=" * 72)
     print(f"[out] {out}")
 

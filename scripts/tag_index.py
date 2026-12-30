@@ -70,7 +70,7 @@ class TopSlice:
 
 # 标签树按顶层现采要 3–4 秒/顶层（单卡 1–3 个顶层即 10 秒以上），而标签簇几乎不
 # 天天变：同一轮里十张卡、同一张卡改稿重跑，都会重复采同一批顶层。故按顶层落盘
-# 缓存（默认 10 分钟），命中即不再联网；TTL 到点自然重采，不做主动失效。
+# 缓存（两小时），命中即不再联网；TTL 到点自然重采，不做主动失效。
 _CACHE_PATH = Path(__file__).resolve().parent.parent / ".workbuddy" / "tagtree_cache.json"
 _CACHE_TTL = 7200  # 两小时：标签簇几乎不天天变，改标签时由 `invalidate_caches` 当场清空
 
@@ -82,7 +82,9 @@ _CACHE_TTL = 7200  # 两小时：标签簇几乎不天天变，改标签时由 `
 _SEARCH_CACHE_PATH = (Path(__file__).resolve().parent.parent
                       / ".workbuddy" / "tag_search_cache.json")
 _SEARCH_CACHE_TTL = 7200
-_SEARCH_MEM: dict[tuple[str, int], list[str]] = {}
+# 内存项同样带写入时间戳，按 `_SEARCH_CACHE_TTL` 过期；不能只在进程退出或
+# `invalidate_caches()` 时清，否则长驻服务进程会无限期返回旧标签名。
+_SEARCH_MEM: dict[tuple[str, int], tuple[list[str], float]] = {}
 
 
 def invalidate_caches() -> None:
@@ -124,7 +126,7 @@ def _cache_write(top: str, sl: TopSlice) -> None:
 
 
 def fetch_top(client, top: str, limit: int = DEFAULT_LIMIT) -> TopSlice:
-    """取一个顶层下的全部标签路径（先看 10 分钟内的落盘缓存，命中就不联网）。"""
+    """取一个顶层下的全部标签路径（先看两小时内的落盘缓存，命中就不联网）。"""
     # 只给真客户端用缓存：用例里的假客户端是同一句 prefix 配不同回包，
     # 缓存一命中就把「这一层取不全」的用例变成「取全了」，测试当场失真。
     cache_on = isinstance(client, FlomoClient)
@@ -156,26 +158,32 @@ def fetch_top(client, top: str, limit: int = DEFAULT_LIMIT) -> TopSlice:
 def _search_cache_read(key: tuple[str, int]):
     mem = _SEARCH_MEM.get(key)
     if mem is not None:
-        return list(mem)
+        names, at = mem
+        if time.time() - float(at) <= _SEARCH_CACHE_TTL:
+            return list(names)
+        _SEARCH_MEM.pop(key, None)
     try:
         data = json.loads(_SEARCH_CACHE_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     ent = data.get(f"{key[0]}|{key[1]}")
-    if not ent or time.time() - float(ent.get("at", 0)) > _SEARCH_CACHE_TTL:
+    if not ent:
+        return None
+    at = float(ent.get("at", 0))
+    if time.time() - at > _SEARCH_CACHE_TTL:
         return None
     names = [str(x) for x in (ent.get("names") or [])]
-    _SEARCH_MEM[key] = list(names)
+    _SEARCH_MEM[key] = (list(names), at)
     return names
 
 
 def _search_cache_write(key: tuple[str, int], names: list[str]) -> None:
-    _SEARCH_MEM[key] = list(names)
+    now = time.time()
+    _SEARCH_MEM[key] = (list(names), now)
     try:
         data = json.loads(_SEARCH_CACHE_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = {}
-    now = time.time()
     data = {k: v for k, v in data.items()
             if isinstance(v, dict) and now - float(v.get("at", 0)) <= _SEARCH_CACHE_TTL}
     data[f"{key[0]}|{key[1]}"] = {"names": names, "at": now}
@@ -192,7 +200,7 @@ def search_names(client, keyword: str, limit: int = SEARCH_LIMIT) -> list[str]:
     只用来做两件事：跨顶层查同名写法、以及某个顶层取不到时逐名兜底。
     服务端单次上限 50 条，宽泛词只能取下界——不要拿它当全量枚举。
 
-    真客户端命中 180 秒内的缓存即不联网（同轮多卡共享，见 `_SEARCH_CACHE_TTL`）；
+    真客户端命中两小时内的缓存即不联网（同轮多卡共享，见 `_SEARCH_CACHE_TTL`）；
     用例里的假客户端一律现查——同一句关键词配不同回包是常态，缓存会让用例失真。
     """
     key = (keyword, limit)

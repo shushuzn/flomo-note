@@ -14,8 +14,11 @@
 一样的漏（末尾选项被报成「未知参数」、同一选项给两次静默取后者）；`UsageError` 的
 分流也会散落进每个 `main`。故收成一份，各脚本只写自己的 `Opt(...)` 声明表。
 """
+import contextlib
+import json
 import os
 import sys
+import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, TypeVar
@@ -27,6 +30,21 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 _NumT = TypeVar("_NumT", int, float)
+
+
+def write_json(path: str | Path, payload: Any, *, indent: int = 1) -> None:
+    """同目录临时文件 + `os.replace` 原子写 JSON；失败清理临时文件并保留旧文件。"""
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=out.name + ".", suffix=".tmp", dir=str(out.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, ensure_ascii=False, indent=indent) + "\n")
+        os.replace(tmp_name, out)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
 
 
 def force_utf8() -> None:

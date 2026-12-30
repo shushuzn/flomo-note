@@ -30,17 +30,20 @@
 """
 from __future__ import annotations
 
-import contextlib
-import json
-import os
 import sys
-import tempfile
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from cli_util import Opt, UsageError, cli_entry, force_utf8, parse_options  # noqa: E402
+from cli_util import (  # noqa: E402
+    Opt,
+    UsageError,
+    cli_entry,
+    force_utf8,
+    parse_options,
+    write_json,
+)
 from flomo_client import (  # noqa: E402
     BATCH_GET_MAX,
     FlomoClient,
@@ -73,21 +76,6 @@ def split_list(raw: str) -> list[str]:
     return out
 
 
-def write_json(path: str, payload: dict) -> None:
-    """同目录临时文件 + `os.replace` 原子写，失败清理临时文件并保留旧文件。"""
-    out = Path(path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=out.name + ".", suffix=".tmp", dir=str(out.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(payload, ensure_ascii=False, indent=1) + "\n")
-        os.replace(tmp_name, out)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp_name)
-        raise
-
-
 def all_tags(client) -> tuple[list[str], list[str]]:
     """取标签树里的全部标签路径；返回 `(标签列表, 取数不完整说明)`。
 
@@ -111,8 +99,14 @@ def all_tags(client) -> tuple[list[str], list[str]]:
         path = t if isinstance(t, str) else (t.get("path") or t.get("name") or "")
         if path and path not in out:
             out.append(path)
-    total = data.get("total")
-    if total is None or len(out) >= int(total):
+    total_raw = data.get("total")
+    if total_raw is None:
+        return out, ["标签树总数未知（回包未给 total），无法确认枚举完整"]
+    try:
+        total = int(total_raw)
+    except (TypeError, ValueError):
+        return out, [f"标签树总数无法解析（total={total_raw!r}），无法确认枚举完整"]
+    if len(out) >= total:
         return out, []
     print(f"  [标签树] total {total}，一次只回 {len(out)} 条（服务端封顶 1000），按顶层逐个拼")
     tops: list[str] = []
@@ -130,7 +124,11 @@ def all_tags(client) -> tuple[list[str], list[str]]:
         for n in sl.names:
             if n not in out:
                 out.append(n)
-    problems = ["标签树未取全：" + "、".join(short)] if short else []
+    problems: list[str] = []
+    if short:
+        problems.append("标签树未取全：" + "、".join(short))
+    if len(out) < total:
+        problems.append(f"标签树未取全：已枚举 {len(out)}/{total}")
     note = f"（{len(short)} 个顶层没拼全：{'、'.join(short)}，这是下界）" if short else ""
     print(f"  [标签树] 枚举自 {len(tops)} 个顶层、{len(out)} 个标签{note}")
     return out, problems
@@ -207,7 +205,7 @@ def fetch_all(client, ids: list[str]) -> tuple[dict, list[str], list[str]]:
 
 
 def run(client, ids: list[str], tags: list[str], limit: int):
-    """返回 (命中列表, 候选数, 实际取回正文的张数, 失败说明)。
+    """返回 (命中列表, 候选数, 实际取回正文的张数, 缺失 id, 失败说明, 截断说明)。
 
     `取回张数` 必须单独返回：候选 200 张、只取回 8 张时，若只报「0 命中」，
     读者会把它当成「200 张都干净」，而真相是 192 张根本没读到。

@@ -271,17 +271,33 @@ def safe_fix(content: str) -> tuple[str, list[str]]:
 
 def _apply_fix(client: FlomoClient, memo_id: str, expected: str,
                fixed: str) -> tuple[bool, str]:
-    """写前重读确认正文未变，写入后立即回读逐字验收；写请求只发一次。"""
-    current = _fetch_all(client, [memo_id])
+    """写前重读确认正文未变，写入后立即回读逐字验收；写请求只发一次。
+
+    单卡异常只返回失败原因，不向上抛：一张失败不能截断整批后续卡；写请求异常
+    还可能是「已落库但没收到确认」，必须提示先回读确认，绝不自动重发。
+    """
+    try:
+        current = _fetch_all(client, [memo_id])
+    except Exception as exc:  # noqa: BLE001 — 单卡异常不中断整批
+        return False, f"写前重读异常，未写云：{exc}"
     if memo_id not in current:
         return False, "写前重读取不到全文"
     if current[memo_id] != expected:
         return False, "正文已变化，未写入"
-    result = client.tool("memo_update", {"id": memo_id, "content": fixed})
+    try:
+        result = client.tool("memo_update", {"id": memo_id, "content": fixed})
+    except FlomoError as exc:
+        if getattr(exc, "request_sent", None) is False:
+            return False, f"写入请求未发出，未写云：{exc}"
+        return False, ("写入请求异常，状态未知（可能已落库）——"
+                       f"先回读该卡确认，禁止直接重发：{exc}")
     got_id = str((tool_data_or_none(result) or {}).get("id") or "")
     if got_id != memo_id:
         return False, "写响应未确认 id"
-    got = _fetch_all(client, [memo_id])
+    try:
+        got = _fetch_all(client, [memo_id])
+    except Exception as exc:  # noqa: BLE001
+        return False, f"已写入但回读异常（先回读确认，禁止重发）：{exc}"
     if memo_id not in got:
         return False, "回读取不到全文"
     if _plain(got[memo_id]) != fixed:
@@ -473,7 +489,10 @@ def main(argv: list[str] | None = None, client=None) -> int:
     apply_failed = 0
     if ns["fix_apply"]:
         for mid, concept, before, fixed, _changes in fix_rows:
-            ok, why = _apply_fix(client, mid, before, fixed)
+            try:
+                ok, why = _apply_fix(client, mid, before, fixed)
+            except Exception as exc:  # noqa: BLE001 — 单卡异常不中断整批
+                ok, why = False, f"修复过程异常：{exc}"
             if ok:
                 full[mid] = fixed
                 print(f"[已修复] {mid} | {concept}")

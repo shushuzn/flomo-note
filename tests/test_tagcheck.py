@@ -7,7 +7,10 @@ import contextlib
 import importlib.util
 import io
 import json
+import shutil
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent / "scripts"
@@ -233,6 +236,51 @@ def test_tag_index_split_and_collect():
     check("顶层取不全被记为问题", any("截断" in p for p in short.problems()), short.problems())
 
 
+def test_search_cache_memory_ttl():
+    """内存标签搜索缓存与落盘同样按两小时过期，不能长驻进程无限期返回旧标签名。"""
+    TI = sys.modules["tag_index"]
+    tmp = Path(tempfile.mkdtemp())
+    saved_path, saved_mem = TI._SEARCH_CACHE_PATH, dict(TI._SEARCH_MEM)
+    try:
+        TI._SEARCH_CACHE_PATH = tmp / "tag_search.json"
+        TI._SEARCH_MEM.clear()
+        key = ("词", 5)
+        TI._SEARCH_MEM[key] = (["旧"], time.time() - TI._SEARCH_CACHE_TTL - 1)
+        check("内存缓存超过 TTL 返回 None", TI._search_cache_read(key) is None)
+        check("过期项从内存移除", key not in TI._SEARCH_MEM)
+
+        now = time.time()
+        TI._SEARCH_MEM[key] = (["新"], now)
+        check("未过期内存缓存仍命中", TI._search_cache_read(key) == ["新"])
+
+        TI._search_cache_write(key, ["写入"])
+        ent = TI._SEARCH_MEM.get(key)
+        check("内存缓存写入带时间戳",
+              isinstance(ent, tuple) and len(ent) == 2 and ent[0] == ["写入"], type(ent))
+
+        TI._SEARCH_MEM.clear()
+        TI._SEARCH_CACHE_PATH.write_text(
+            json.dumps({f"{key[0]}|{key[1]}": {"names": ["磁盘"], "at": now}}),
+            encoding="utf-8")
+        check("磁盘缓存加载进内存也带时间戳",
+              TI._search_cache_read(key) == ["磁盘"]
+              and isinstance(TI._SEARCH_MEM.get(key), tuple), TI._SEARCH_MEM.get(key))
+
+        TI._SEARCH_MEM.clear()
+        TI._SEARCH_CACHE_PATH.write_text(
+            json.dumps({f"{key[0]}|{key[1]}": {
+                "names": ["过期磁盘"], "at": now - TI._SEARCH_CACHE_TTL - 1}}),
+            encoding="utf-8")
+        check("过期磁盘缓存不加载进内存",
+              TI._search_cache_read(key) is None and key not in TI._SEARCH_MEM,
+              TI._SEARCH_MEM.get(key))
+    finally:
+        TI._SEARCH_CACHE_PATH = saved_path
+        TI._SEARCH_MEM.clear()
+        TI._SEARCH_MEM.update(saved_mem)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_grep_lists_matches():
     code, out, _err = run(["--grep", "Agent|测试"], FakeClient(TAGS))
     check("--grep 命中：退出码 0", code == 0, code)
@@ -322,7 +370,7 @@ if __name__ == "__main__":
                test_top_slice_truncated_unverifiable,
                test_grep_truncated_warns, test_grep_full_joins_tops, test_hash_prefix_and_split,
                test_content_only_shape, test_tag_index_split_and_collect,
-               test_grep_lists_matches, test_grep_no_hit, test_grep_with_tags,
+               test_search_cache_memory_ttl, test_grep_lists_matches, test_grep_no_hit, test_grep_with_tags,
                test_written_differently, test_fullwidth_slash_not_depth_error,
                test_case_only_top_exists, test_bad_limit, test_duplicate_flag,
                test_empty_grep, test_missing_value_and_unknown):

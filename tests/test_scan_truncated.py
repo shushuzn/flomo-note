@@ -96,7 +96,7 @@ class FakeClient:
         if name == "tag_tree":
             # 真实回包给的是字符串列表（曾按对象取 path 而 AttributeError），
             # 用例按真实形态构造，避免脚本里两种形态各写一份解法的坑再犯。
-            return {"structuredContent": {"tags": list(self.tags)}}
+            return {"structuredContent": {"tags": list(self.tags), "total": len(self.tags)}}
         raise AssertionError(f"未预置的工具调用：{name}")
 
 
@@ -242,6 +242,72 @@ def test_tag_tree_incomplete_is_not_clean():
           out[-300:])
 
 
+def test_all_tags_total_checks():
+    """顶层补齐后的最终条数不足 total、或回包没给 total，都不能当作枚举完整。"""
+    class ShortClient(FakeClient):
+        def __init__(self, with_total=True, **kw):
+            super().__init__(**kw)
+            self.with_total = with_total
+
+        def tool(self, name, args=None):
+            args = dict(args or {})
+            self.calls.append((name, args))
+            if name == "tag_tree":
+                prefix = args.get("prefix") or ""
+                if not prefix:
+                    data = {"tags": ["A/甲", "B/乙"]}
+                    if self.with_total:
+                        data["total"] = 4
+                    return {"structuredContent": data}
+                if prefix == "A":
+                    return {"structuredContent": {"tags": ["A/甲"], "total": 1}}
+                return {"structuredContent": {"tags": ["B/乙"], "total": 1}}
+            return super().tool(name, args)
+
+    c1 = ShortClient(tags=["A/甲", "B/乙"])
+    tags1, probs1 = ST.all_tags(c1)
+    check("顶层补齐后仍少于 total 判未取全",
+          tags1 == ["A/甲", "B/乙"] and any("2/4" in p for p in probs1), probs1)
+    code1, out1 = run([], ShortClient(tags=["A/甲", "B/乙"]))
+    check("最终条数不足 total 时退出 2 且不判干净",
+          code1 == 2 and "2/4" in out1 and "[干净]" not in out1, (code1, out1[-260:]))
+
+    c2 = ShortClient(with_total=False, tags=["A/甲", "B/乙"])
+    _tags2, probs2 = ST.all_tags(c2)
+    check("total 缺失判总数未知", any("总数未知" in p for p in probs2), probs2)
+    code2, out2 = run([], ShortClient(with_total=False, tags=["A/甲", "B/乙"]))
+    check("total 缺失时退出 2 且不判干净",
+          code2 == 2 and "总数未知" in out2 and "[干净]" not in out2, (code2, out2[-260:]))
+
+
+def test_write_json_atomic_failure():
+    """原子写失败必须保留旧文件并清掉同目录临时文件。"""
+    import cli_util as CU
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        p = tmp / "out.json"
+        p.write_text('{"old": true}', encoding="utf-8")
+        real_replace = CU.os.replace
+
+        def boom(_src, _dst):
+            raise OSError("模拟磁盘写失败")
+
+        CU.os.replace = boom
+        raised = False
+        try:
+            CU.write_json(p, {"new": True})
+        except OSError:
+            raised = True
+        finally:
+            CU.os.replace = real_replace
+        leftovers = [x.name for x in tmp.iterdir() if x.name != "out.json"]
+        check("写入失败保留旧文件并清理临时文件",
+              raised and p.read_text(encoding="utf-8") == '{"old": true}' and not leftovers,
+              (raised, leftovers, p.read_text(encoding="utf-8")))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_marker_forms():
     check("半角括号 + 省略号上下文", ST.find_truncation("甲\n" + MARK + "\n乙") == ["[此处省略419字]"])
     check("全角括号与空格", ST.find_truncation("［此处省略 12 字］") == ["［此处省略 12 字］"])
@@ -370,6 +436,8 @@ def main():
     test_json_output()
     test_json_written_when_incomplete()
     test_tag_tree_incomplete_is_not_clean()
+    test_all_tags_total_checks()
+    test_write_json_atomic_failure()
     test_default_limit_pages_all()
     test_stalled_tag_is_incomplete()
     test_explicit_limit_truncation_is_incomplete()

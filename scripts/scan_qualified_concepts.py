@@ -17,13 +17,12 @@
   0  扫完，所有标签簇取数成功
   2  参数写错 / 标签文件不存在 / 有标签簇取数失败 / --full 有簇未取尽
 """
-import json
 import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cli_util import Opt, UsageError, cli_entry, parse_options
+from cli_util import Opt, UsageError, cli_entry, parse_options, write_json
 from flomo_client import FlomoClient, FlomoError, search_memos_paged
 from memo_util import memo_has_tag, memo_signature, slice_qualifiers
 
@@ -186,14 +185,12 @@ def main(argv=None, client=None):
         # 名字里带簇名，下一轮可直接对照上一轮结果，不必重扫才知道进度。
         slug = re.sub(r"[^\w\u4e00-\u9fff-]+", "_", tags[0]).strip("_") if len(tags) == 1 else "all"
         out = Path(__file__).resolve().parent.parent / "_tmp" / f"concept_scan_{slug}.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(
-        {"tags": tags, "mode": "full" if ns["full"] else "sample",
-         "scanned": len(seen), "total": len(seen),
-         "failed_tags": failed, "truncated_tags": truncated,
-         "flagged": [
-            {"id": m, "concept": n, "kinds": h} for m, n, h in flagged]},
-        ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json(out, {
+        "tags": tags, "mode": "full" if ns["full"] else "sample",
+        "scanned": len(seen), "total": len(seen),
+        "failed_tags": failed, "truncated_tags": truncated,
+        "flagged": [{"id": m, "concept": n, "kinds": h} for m, n, h in flagged],
+    }, indent=2)
     print(f"[out] {out}")
 
     # 有簇取数失败 = 样本缩水；--full 有簇未取尽 = 声称取尽却缺卡，都不能当全库结论。
