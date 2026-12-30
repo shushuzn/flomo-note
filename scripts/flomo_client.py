@@ -742,17 +742,23 @@ def _oldest_day(memos: list[dict]) -> str:
     return min(days) if days else ""
 
 
-def search_memos_paged(client: FlomoClient, params: dict[str, object], limit: int,
+def search_memos_paged(client: FlomoClient, params: dict[str, object],
+                       limit: int | None,
                        accept: Callable[[dict], bool] | None = None) -> SearchPage:
     """按 `end_date` 日期游标翻 `memo_search`，最多收集 `limit` 条（按 id 去重）。
 
+    `limit=None` 表示不设条数上限、翻到服务端耗尽或日期游标无法前进为止。
     `memo_search` 单次封顶 50 且不认 offset；`params` 里已有的 `end_date` 作为
     起始截止日期继续往前翻。`accept` 用来在客户端做精确过滤（如标签前缀命中的
     精确剔除），只有 accepted 的条目计入 `limit`。分页终止只看服务端原始回包：
     原始页不足 50 条才算 exhausted；整页同一天时日期游标无法前进，标 stalled。
     """
-    if limit <= 0:
+    if limit is not None and limit <= 0:
         return SearchPage([], "exhausted", 0, "")
+
+    def _capped() -> list[dict]:
+        return collected if limit is None else collected[:limit]
+
     base = {k: v for k, v in params.items() if k not in ("limit", "end_date")}
     end_date = str(params.get("end_date") or "")
     collected: list[dict] = []
@@ -766,7 +772,7 @@ def search_memos_paged(client: FlomoClient, params: dict[str, object], limit: in
         raw = _result_memos(client.tool("memo_search", req))
         pages += 1
         if not raw:
-            return SearchPage(collected[:limit], "exhausted", pages, _oldest_day(collected))
+            return SearchPage(_capped(), "exhausted", pages, _oldest_day(collected))
         for m in raw:
             mid = str(m.get("id") or "")
             if mid:
@@ -776,19 +782,19 @@ def search_memos_paged(client: FlomoClient, params: dict[str, object], limit: in
             if accept is not None and not accept(m):
                 continue
             collected.append(m)
-        if len(collected) >= limit:
+        if limit is not None and len(collected) >= limit:
             # 本页还有剩余 accepted 条目，或整页可能还有下一页：都算被 limit 截住。
             more = len(collected) > limit or len(raw) >= SEARCH_PAGE_LIMIT
             reason = "limit" if more else "exhausted"
-            return SearchPage(collected[:limit], reason, pages, _oldest_day(collected[:limit]))
+            return SearchPage(_capped(), reason, pages, _oldest_day(_capped()))
         if len(raw) < SEARCH_PAGE_LIMIT:
-            return SearchPage(collected[:limit], "exhausted", pages, _oldest_day(collected))
+            return SearchPage(_capped(), "exhausted", pages, _oldest_day(collected))
         raw_days = [d for d in (_memo_day(m) for m in raw) if d]
         if not raw_days:
-            return SearchPage(collected[:limit], "stalled", pages, _oldest_day(collected))
+            return SearchPage(_capped(), "stalled", pages, _oldest_day(collected))
         oldest = min(raw_days)
         if oldest == end_date:
-            return SearchPage(collected[:limit], "stalled", pages, _oldest_day(collected))
+            return SearchPage(_capped(), "stalled", pages, _oldest_day(collected))
         end_date = oldest
 
 

@@ -25,9 +25,13 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import os
 import re
+import shlex
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -61,6 +65,25 @@ SECTION = re.compile(r"^(新建|更新)\s*[：:]?$")
 
 # 分段里的条目：`- 概念名：一句读者能懂的话。id，标签，实测 N 字`
 BULLET = re.compile(r"^[-*]\s+(?P<body>.+)$")
+
+
+def _atomic_write(path: Path, content: str) -> None:
+    """同目录临时文件 + `os.replace` 原子落盘。
+
+    中途写入/替换失败时清理临时文件并保留旧文件，不留下半截报告。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp = Path(tmp_name)
+    try:
+        os.close(fd)
+        tmp.write_text(content, encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
 
 
 def _split_bullet(body: str) -> dict | None:
@@ -436,17 +459,18 @@ def main(argv=None) -> int:
         if args.out:
             out_path = Path(args.out)
             try:
-                out_path.parent.mkdir(parents=True, exist_ok=True)
-                out_path.write_text(skeleton, encoding="utf-8")
+                _atomic_write(out_path, skeleton)
             except OSError as exc:
                 print(f"[报告骨架] 写入失败：{args.out}（{exc}）", file=sys.stderr)
                 return 1
             print(f"{summary}，已写入 {args.out}")
+            q_out = shlex.quote(args.out)
+            q_url = shlex.quote(args.url)
             print("[下一步] 补全占位后预检："
-                  f"python scripts/report_check.py --report {args.out} --preflight")
+                  f"python scripts/report_check.py --report {q_out} --preflight")
             print("[下一步] 正式对账并落定稿："
-                  f"python scripts/report_check.py --url {args.url} "
-                  f"--report {args.out} --emit _tmp/report_<slug>.send.txt")
+                  f"python scripts/report_check.py --url {q_url} "
+                  f"--report {q_out} --emit _tmp/report_<slug>.send.txt")
         else:
             print(skeleton, end="")
             print(f"{summary}（未写文件；加 --out 可落盘，之后用 --report 文件校验）",
@@ -687,8 +711,7 @@ def main(argv=None) -> int:
         # 末条回复照抄它，不再手写。
         out = Path(args.emit)
         try:
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(text.rstrip() + "\n", encoding="utf-8")
+            _atomic_write(out, text.rstrip() + "\n")
             digest = hashlib.sha256(out.read_bytes()).hexdigest()[:12]
         except OSError as exc:
             print(f"[报告校验] 写入定稿失败：{args.emit}（{exc}）", file=sys.stderr)

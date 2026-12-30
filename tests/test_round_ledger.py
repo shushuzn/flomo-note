@@ -176,10 +176,25 @@ late = RL.peek_backlog()[0]
 check("重复登记回填缺失的来源与正文路径",
       late["url"] == "https://example.com/late" and late["article"] == "/tmp/late.txt",
       late)
+RL.mark_backlog_attempt(["旧条目"])
+RL.add_backlog([{"name": "旧条目", "url": "https://example.com/fixed",
+                 "article": "/tmp/fixed.txt"}], url="https://example.com/fixed")
+replaced = RL.peek_backlog()[0]
+check("重新登记用新来源覆盖旧来源",
+      replaced["url"] == "https://example.com/fixed"
+      and replaced["article"] == "/tmp/fixed.txt", replaced)
+check("覆盖来源时保留续作尝试次数并退回待处理",
+      replaced["attempts"] == 1 and replaced["last_attempt"]
+      and replaced["state"] == "pending", replaced)
+RL.add_backlog([{"name": "旧条目"}])
+kept = RL.peek_backlog()[0]
+check("重新登记不带来源时不抹掉已有来源",
+      kept["url"] == "https://example.com/fixed"
+      and kept["article"] == "/tmp/fixed.txt", kept)
 RL.add_backlog([{"name": "另一来源", "url": "https://example.com/other"}])
 groups = RL.backlog_groups()
 check("backlog_groups 按来源分组并保持记入顺序",
-      [g[0] for g in groups] == ["https://example.com/late", "https://example.com/other"]
+      [g[0] for g in groups] == ["https://example.com/fixed", "https://example.com/other"]
       and [x["name"] for x in groups[0][1]] == ["旧条目"], groups)
 RL.clear_backlog()
 check("clear_backlog 清空", RL.peek_backlog() == [], RL.peek_backlog())

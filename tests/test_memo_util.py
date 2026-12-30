@@ -142,6 +142,18 @@ def run_tag_key():
           MU.tag_leaves("#科技/机器人）。") == [("科技", "机器人")])
 
 
+def run_memo_has_tag():
+    memo = {"tags": ["#科技/机器人", "AI/物理AI"]}
+    check("精确命中标签", MU.memo_has_tag(memo, "科技/机器人"))
+    check("带 # 的入参同样命中", MU.memo_has_tag(memo, "#科技/机器人"))
+    check("前缀不同名不误命中", not MU.memo_has_tag(memo, "科技/机器人学"))
+    check("子标签不误命中", not MU.memo_has_tag(memo, "AI"))
+    check("字符串 tags 逗号形态也支持",
+          MU.memo_has_tag({"tags": "#A/甲, B/乙"}, "B/乙"))
+    check("空标签与非 dict 安全",
+          not MU.memo_has_tag(memo, "") and not MU.memo_has_tag(None, "A/甲"))
+
+
 def run_slice_qualifiers():
     """切片限定识别（H6b）：拦截面与放行面都要钉住。
 
@@ -315,6 +327,7 @@ if __name__ == "__main__":
     run_tag_leaves()
     run_tag_key()
     run_slice_qualifiers()
+    run_memo_has_tag()
     print("---")
     print("全部通过" if all(RESULTS) else "存在失败用例")
     sys.exit(0 if all(RESULTS) else 1)

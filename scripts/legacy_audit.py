@@ -36,7 +36,12 @@ from flomo_client import (  # noqa: E402
     load_token,
     search_memos_paged,
 )
-from memo_util import has_tag_token, memo_signature, undo_render_blank  # noqa: E402
+from memo_util import (  # noqa: E402
+    has_tag_token,
+    memo_has_tag,
+    memo_signature,
+    undo_render_blank,
+)
 
 _OPTS = [
     Opt("--tag", "tag", default="", hint="按标签体检一簇存量卡"),
@@ -94,13 +99,6 @@ def _fetch_all(client: FlomoClient, ids: list[str]) -> dict[str, str]:
             if mid:
                 got[mid] = _plain(str(m.get("content") or ""))
     return got
-
-
-def _has_tag(memo: dict, tag: str) -> bool:
-    """卡上是否真的挂着这个标签（精确匹配，不做前缀包含）。"""
-    raw = memo.get("tags") or []
-    tags = raw if isinstance(raw, list) else list(str(raw).split(","))
-    return tag in [str(t).strip().lstrip("#") for t in tags]
 
 
 def audit_one(content: str) -> list[str]:
@@ -164,7 +162,7 @@ def _collect_tag_ids(client: FlomoClient, tag: str, limit: int,
     params: dict[str, object] = {"tag": tag}
     if end_date:
         params["end_date"] = end_date
-    page = search_memos_paged(client, params, limit, accept=lambda m: _has_tag(m, tag))
+    page = search_memos_paged(client, params, limit, accept=lambda m: memo_has_tag(m, tag))
     ids = [str(m.get("id")) for m in page.memos if m.get("id")]
     return ids, page.stop_reason, page.oldest_date
 

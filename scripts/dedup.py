@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import re
 import sys
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -47,7 +48,7 @@ from flomo_client import (  # noqa: E402
     load_token,
     search_memos_paged,
 )
-from memo_util import memo_signature  # noqa: E402
+from memo_util import memo_has_tag, memo_signature  # noqa: E402
 
 BATCH_LIMIT = BATCH_GET_MAX  # 取全文每批张数，口径见 flomo_client.BATCH_GET_MAX
 
@@ -206,18 +207,30 @@ def _filter_new_hits(memos: list[dict], printed: set[str]) -> tuple[list[dict], 
 
 
 def search_one(client: FlomoClient, label: str, params: dict, limit: int,
-               printed: set[str] | None = None) -> list[dict]:
+               printed: set[str] | None = None,
+               accept: Callable[[dict], bool] | None = None) -> list[dict]:
     """执行一路检索并**单独打印本路返回**（H3：每次调用的结果不许被合并掩盖）。
 
     `--limit` 超过单次上限 50 时按日期游标翻页到 limit 或服务端耗尽；整页同一天
     无法前进则明确标截断。同一 id 跨关键词/标签命中时只打印首次快照，后续仍在
     抬头报总数与「已见 N 条」，避免重复快照挤满输出（逐路查询与逐路计数不变）。
+    `accept` 做客户端精确过滤，被滤掉的条数仍在抬头明说，不静默缩数。
     """
-    page = search_memos_paged(client, params, limit)
+    filtered = [0]
+
+    def _counted(m: dict) -> bool:
+        if accept is None or accept(m):
+            return True
+        filtered[0] += 1
+        return False
+
+    page = search_memos_paged(client, params, limit, accept=_counted)
     memos = page.memos
     seen_printed = printed if printed is not None else set()
     fresh, dup = _filter_new_hits(memos, seen_printed)
     suffix = f"（已见 {dup} 条跳过）" if dup else ""
+    if filtered[0]:
+        suffix += f"（过滤非本标签命中 {filtered[0]} 条）"
     if page.pages > 1:
         suffix += f"（翻页 {page.pages} 次）"
     if page.stop_reason == "stalled":
@@ -349,7 +362,8 @@ def main(argv: list[str] | None = None, client=None) -> int:
                 idx += 1
                 memos = search_one(
                     client, f"标签 {idx}/{total}：{tag}",
-                    {"tag": tag}, limit, printed_hits
+                    {"tag": tag}, limit, printed_hits,
+                    accept=lambda m: memo_has_tag(m, tag),
                 )
                 collect(memos, seen, snapshots)
     except ServerRefusal as exc:

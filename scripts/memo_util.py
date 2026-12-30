@@ -51,6 +51,26 @@ def has_tag_token(tag_line: str, tokens: tuple[str, ...] | list[str]) -> bool:
     )
 
 
+def memo_has_tag(memo: object, tag: str) -> bool:
+    """卡片是否真的挂着指定标签（精确匹配，不做前缀/子串包含）。
+
+    `memo_search --tag` 会按前缀/模糊返回，调用方拿到回包后要用本函数按卡片
+    `tags` 字段再核一遍；口径只此一份，legacy_audit / dedup / 存量扫描共用。
+    """
+    if not isinstance(memo, dict):
+        return False
+    raw = memo.get("tags") or []
+    if isinstance(raw, str):
+        parts = raw.split(",")
+    elif isinstance(raw, (list, tuple)):
+        parts = [str(t) for t in raw]
+    else:
+        return False
+    tags = [t.strip().lstrip("#") for t in parts if t.strip()]
+    want = str(tag or "").strip().lstrip("#")
+    return bool(want) and want in tags
+
+
 def memo_signature(content: object) -> dict[str, str] | None:
     """返回 {"tagline","concept"} 或 None。
 

@@ -26,7 +26,7 @@
 退出码：
   0  扫完且 0 命中
   1  扫到命中（需修复）——命中卡逐张列出 id / 字数 / 标签 / 概念名 / 标记
-  2  有云端调用失败，扫描**不完整**：此时不得把「没报出来的」当成干净
+  2  有云端调用失败或标签取数被截断，扫描**不完整**：此时不得把「没报出来的」当成干净
 """
 from __future__ import annotations
 
@@ -44,19 +44,18 @@ from flomo_client import (  # noqa: E402
     FlomoError,
     _result_memos,
     load_token,
+    search_memos_paged,
     tool_data,
 )
-from memo_util import find_truncation, memo_signature  # noqa: E402
+from memo_util import find_truncation, memo_has_tag, memo_signature  # noqa: E402
 from tag_index import fetch_top  # noqa: E402
 
 BATCH_LIMIT = BATCH_GET_MAX  # 取全文每批张数，口径见 flomo_client.BATCH_GET_MAX
-MAX_LIMIT = 50    # memo_search 单次返回上限（服务端硬上限，无分页参数）
-
 _OPTS = [
     Opt("--ids", "ids_raw", default="", hint="；多个 id 用逗号在一次里给全"),
     Opt("--tags", "tags_raw", default="", hint="；多个标签路径用逗号给全，如 时政/反腐,产业/消费电子"),
-    Opt("--limit", "limit", "int", low=1, high=MAX_LIMIT, default=MAX_LIMIT,
-        hint=f"；每个标签取多少条，服务端上限 {MAX_LIMIT}"),
+    Opt("--limit", "limit", "int", low=0, default=0,
+        hint="；每个标签最多取多少条（0=按日期游标翻页取尽）"),
     Opt("--json", "json_out", default=""),
 ]
 
@@ -113,13 +112,25 @@ def all_tags(client) -> list[str]:
     return out
 
 
-def ids_by_tag(client, tag: str, limit: int) -> list[str]:
-    """单个标签下的 memo id。
+def scan_tag_ids(client, tag: str, limit: int) -> tuple[list[str], str]:
+    """单个标签下的 memo id 与分页终止原因。
 
     只取 id：返回的 content 可能是截断的，读它判正文就是本脚本要防的那个错。
+    `limit=0` 表示不限条数、按日期游标翻页取尽；服务端按模糊/前缀返回的
+    非本标签命中在此按卡片 tags 精确剔除。
     """
-    res = client.tool("memo_search", {"tag": tag, "limit": limit})
-    return [m.get("id") for m in _result_memos(res) if m.get("id")]
+    page = search_memos_paged(
+        client, {"tag": tag}, None if limit <= 0 else limit,
+        accept=lambda m: memo_has_tag(m, tag),
+    )
+    ids = [str(m.get("id")) for m in page.memos if m.get("id")]
+    return ids, page.stop_reason
+
+
+def ids_by_tag(client, tag: str, limit: int) -> list[str]:
+    """单个标签下的 memo id（兼容 `scan_rule_lines` 的旧调用形态）。"""
+    ids, _reason = scan_tag_ids(client, tag, limit)
+    return ids
 
 
 def _fetch_chunk(client, chunk):
@@ -179,18 +190,26 @@ def run(client, ids: list[str], tags: list[str], limit: int):
     """
     candidates: list[str] = list(ids)
     failed: list[str] = []
+    truncated: list[str] = []
+
+    def _collect(tag: str) -> None:
+        found, reason = scan_tag_ids(client, tag, limit)
+        if reason != "exhausted":
+            why = (f"达到 --limit {limit}" if reason == "limit"
+                   else "日期游标无法前进（同一天卡片超过单页上限 50）")
+            truncated.append(f"标签 {tag}：{why}")
+        suffix = "（截断）" if reason != "exhausted" else ""
+        print(f"  [标签] {tag} → {len(found)} 张{suffix}")
+        for mid in found:
+            if mid not in candidates:
+                candidates.append(mid)
 
     if tags:
         for tag in tags:
             try:
-                found = ids_by_tag(client, tag, limit)
+                _collect(tag)
             except FlomoError as exc:
                 failed.append(f"标签 {tag}：{exc}")
-                continue
-            print(f"  [标签] {tag} → {len(found)} 张")
-            for mid in found:
-                if mid not in candidates:
-                    candidates.append(mid)
     elif not ids:
         try:
             tags = all_tags(client)
@@ -199,16 +218,13 @@ def run(client, ids: list[str], tags: list[str], limit: int):
             failed.append(f"标签树：{exc}")
         if not tags:
             failed.append("标签树为空或取不到，无法枚举（不做全量扫描）")
-        print(f"  按标签树枚举：{len(tags)} 个标签，每标签取 {limit} 条")
+        scope = "翻页取尽" if limit <= 0 else f"最多取 {limit} 条"
+        print(f"  按标签树枚举：{len(tags)} 个标签，每标签{scope}")
         for n, tag in enumerate(tags, 1):
             try:
-                found = ids_by_tag(client, tag, limit)
+                _collect(tag)
             except FlomoError as exc:
                 failed.append(f"标签 {tag}：{exc}")
-                continue
-            for mid in found:
-                if mid not in candidates:
-                    candidates.append(mid)
             if n % 50 == 0:
                 print(f"    …{n}/{len(tags)} 个标签，累计 {len(candidates)} 张候选", flush=True)
 
@@ -231,7 +247,7 @@ def run(client, ids: list[str], tags: list[str], limit: int):
             "concept": sig.get("concept") or "",
             "marks": marks,
         })
-    return hits, len(candidates), len(memos), failed, missing
+    return hits, len(candidates), len(memos), failed, missing, truncated
 
 
 def main(argv=None, client=None) -> int:
@@ -253,7 +269,7 @@ def main(argv=None, client=None) -> int:
         client = FlomoClient(token)
         client.init()
 
-    hits, n_cand, n_read, failed, missing = run(client, ids, tags, limit)
+    hits, n_cand, n_read, failed, missing, truncated = run(client, ids, tags, limit)
 
     print()
     if hits:
@@ -263,7 +279,7 @@ def main(argv=None, client=None) -> int:
             print(f"  {h['id']}  {h['chars']:>5}字  {tag:<18} {h['concept'][:26]:<26} {h['marks'][0]}")
         print("  修复口径：按 id 取原文备份 → 联网找原文补齐中段 → publish --update-id 覆盖；"
               "补不到就清空，不留「缺一段」的卡。")
-    elif failed or missing:
+    elif failed or missing or truncated:
         # 「没读到」不等于「没问题」：只要没扫全，就不许出现「干净」这个词。
         print(f"[未完成] 候选 {n_cand} 张，实际读回 {n_read} 张，未见占位符——"
               "但扫描不完整，**不得据此判干净**")
@@ -286,10 +302,18 @@ def main(argv=None, client=None) -> int:
             print(f"  {mid}")
         return 2
 
+    if truncated:
+        print(f"\n[未完成] {len(truncated)} 个标签取数被截断，扫描**不完整**，"
+              "未覆盖的卡不能当成干净（退出码 2）：")
+        for item in truncated[:20]:
+            print(f"  {item}")
+        return 2
+
     if ns["json_out"]:
         Path(ns["json_out"]).write_text(
             json.dumps({"candidates": n_cand, "read": n_read,
-                        "missing": missing, "hits": hits}, ensure_ascii=False, indent=1) + "\n",
+                        "missing": missing, "truncated": truncated, "hits": hits},
+                       ensure_ascii=False, indent=1) + "\n",
             encoding="utf-8",
         )
         print(f"\n已写入 {ns['json_out']}")

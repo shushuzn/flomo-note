@@ -387,6 +387,24 @@ def test_limit_stalled_is_explicit():
     check("退出码 0（清单仍可用）", code == 0, code)
 
 
+def test_tag_exact_filter():
+    """`--tag` 的服务端模糊命中要按卡片 tags 精确过滤，且不挤占 --limit 名额。"""
+    wrong = card("W", "别簇卡")
+    wrong["tags"] = ["科技/机器人学"]
+    right = card("R", "本簇卡")
+    right["tags"] = ["科技/机器人"]
+    client = FakeClient(
+        search_map={"tag:科技/机器人": [wrong, right]},
+        batch={"R": right},
+    )
+    code, out, _err = run(
+        ["--tag", "科技/机器人", "--limit", "1", "--no-full"], client)
+    check("非本标签命中被精确过滤并计数",
+          "→ 1 条" in out and "过滤非本标签命中 1 条" in out
+          and "W |" not in out and "R |" in out and code == 0,
+          out[:400])
+
+
 if __name__ == "__main__":
     for fn in (test_per_keyword_calls, test_id_dedup_and_batching,
                test_default_full_cap_is_explicit, test_explicit_ids,
@@ -395,7 +413,8 @@ if __name__ == "__main__":
                test_bad_numeric_args, test_recommended_writes_postcheck, test_bad_option_syntax,
                test_concept_line_with_blank_after_tags,
                test_candidate_aggregation, test_duplicate_hits_and_page_cap,
-               test_limit_paginates_beyond_50, test_limit_stalled_is_explicit):
+               test_limit_paginates_beyond_50, test_limit_stalled_is_explicit,
+               test_tag_exact_filter):
         fn()
     ok = all(RESULTS)
     print(f"\n{'全部通过' if ok else '存在失败'}（{len(RESULTS)} 项）")

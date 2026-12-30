@@ -19,6 +19,7 @@ import json
 import shutil
 import sys
 import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent / "scripts"
@@ -57,7 +58,8 @@ def card(mid, concept, body="正文内容", tags=("AI/测试",)):
 
 
 class FakeClient:
-    def __init__(self, search=None, batch=None, tags=None, fail_on=None, max_per_call=None):
+    def __init__(self, search=None, batch=None, tags=None, fail_on=None, max_per_call=None,
+                 stamp_tag=True):
         self.calls = []
         # 模拟「回包挤不下」：一次最多只回这么多条，其余静默丢掉
         self.max_per_call = max_per_call
@@ -67,6 +69,9 @@ class FakeClient:
         self.batch = batch or {}
         self.tags = tags if tags is not None else []
         self.fail_on = fail_on
+        # 默认把预置卡片的 tags 对齐到所查标签（旧用例只关心检索映射）；
+        # 专门测精确标签过滤时传 stamp_tag=False。
+        self.stamp_tag = stamp_tag
 
     def init(self):
         pass
@@ -77,7 +82,11 @@ class FakeClient:
         if self.fail_on and name == self.fail_on:
             raise FC.FlomoError("boom")
         if name == "memo_search":
-            return {"structuredContent": {"memos": self.search.get(args.get("tag", ""), [])}}
+            tag = args.get("tag", "")
+            memos = self.search.get(tag, [])
+            if self.stamp_tag and tag:
+                memos = [dict(m, tags=[tag]) for m in memos]
+            return {"structuredContent": {"memos": memos}}
         if name == "memo_batch_get":
             ids = args.get("ids") or []
             memos = [self.batch[i] for i in ids if i in self.batch]
@@ -216,6 +225,97 @@ def test_json_output():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+class PagedScanClient:
+    """按 `end_date` 过滤并模拟服务端单页 50 条的检索/取正文客户端。"""
+
+    def __init__(self, rows, tag="A/甲"):
+        self.rows = rows
+        self.tag = tag
+        self.calls = []
+
+    def init(self):
+        pass
+
+    def tool(self, name, args=None):
+        args = dict(args or {})
+        self.calls.append((name, args))
+        if name == "memo_search":
+            end = args.get("end_date") or "9999-12-31"
+            rows = [m for m in self.rows
+                    if self.tag in m["tags"] and m["created_at"][:10] <= end]
+            rows.sort(key=lambda m: m["created_at"], reverse=True)
+            return {"structuredContent": {"memos": rows[:args.get("limit", 50)]}}
+        if name == "memo_batch_get":
+            wanted = set(args.get("ids") or [])
+            return {"structuredContent": {"memos": [
+                m for m in self.rows if m["id"] in wanted]}}
+        raise AssertionError(f"未预置的工具调用：{name}")
+
+
+def _dated(mid, day, tags=("A/甲",)):
+    c = card(mid, f"概念{mid}", tags=tags)
+    c["created_at"] = day + " 10:00:00"
+    return c
+
+
+def test_default_limit_pages_all():
+    """默认 --limit 0：超过单页 50 张时按日期游标翻页取尽，不静默停在 50。"""
+    base = datetime(2026, 1, 1)
+    rows = [_dated(f"P{i:03d}", (base + timedelta(days=i)).strftime("%Y-%m-%d"))
+            for i in range(70)]
+    client = PagedScanClient(rows)
+    code, out = run(["--tags", "A/甲"], client)
+    searches = [a for n, a in client.calls if n == "memo_search"]
+    check("默认按日期游标翻页取全 70 张",
+          len(searches) >= 2 and "end_date" in searches[1]
+          and "→ 70 张" in out and "候选 70 张" in out,
+          (searches, out[:300]))
+    check("取尽时退出码 0 且不标截断",
+          code == 0 and "（截断）" not in out and "取数被截断" not in out
+          and "[干净]" in out, (code, out[-200:]))
+
+
+def test_stalled_tag_is_incomplete():
+    """整页同一天导致日期游标无法前进时，标不完整并退出码 2。"""
+    day = datetime(2026, 1, 1).strftime("%Y-%m-%d")
+    rows = [_dated(f"S{i:03d}", day) for i in range(60)]
+    client = PagedScanClient(rows)
+    code, out = run(["--tags", "A/甲"], client)
+    check("同日超单页 → 截断并退出码 2",
+          code == 2 and "→ 50 张（截断）" in out and "日期游标无法前进" in out,
+          (code, out[-400:]))
+    check("截断时不判干净", "[干净]" not in out and "不完整" in out, out[-300:])
+
+
+def test_explicit_limit_truncation_is_incomplete():
+    """显式 --limit 收窄导致没取完时，同样明说截断并退出码 2。"""
+    base = datetime(2026, 1, 1)
+    rows = [_dated("L1", (base + timedelta(days=1)).strftime("%Y-%m-%d")),
+            _dated("L2", base.strftime("%Y-%m-%d"))]
+    client = PagedScanClient(rows)
+    code, out = run(["--tags", "A/甲", "--limit", "1"], client)
+    check("达到 --limit 未取尽 → 退出码 2",
+          code == 2 and "达到 --limit 1" in out and "截断" in out, (code, out[-300:]))
+
+
+def test_tag_fuzzy_hit_filtered():
+    """服务端模糊返回的非本标签卡不进入候选。"""
+    wrong = card("W", "别簇", tags=("A/甲学",))
+    right = card("R", "本簇", tags=("A/甲",))
+
+    class FuzzyClient(FakeClient):
+        def tool(self, name, args=None):
+            if name == "memo_search":
+                self.calls.append((name, dict(args or {})))
+                return {"structuredContent": {"memos": [wrong, right]}}
+            return super().tool(name, args)
+
+    client = FuzzyClient(batch={"R": right})
+    _code, out = run(["--tags", "A/甲"], client)
+    batch_ids = [i for n, a in client.calls if n == "memo_batch_get" for i in a.get("ids", [])]
+    check("非本标签命中不进候选", batch_ids == ["R"] and "候选 1 张" in out, (batch_ids, out))
+
+
 def main():
     test_search_content_never_judged()
     test_hit_detected_in_real_body()
@@ -227,6 +327,10 @@ def main():
     test_all_tags_path()
     test_marker_forms()
     test_json_output()
+    test_default_limit_pages_all()
+    test_stalled_tag_is_incomplete()
+    test_explicit_limit_truncation_is_incomplete()
+    test_tag_fuzzy_hit_filtered()
     bad = RESULTS.count(False)
     print(f"\n{len(RESULTS)} 项断言，{len(RESULTS) - bad} 通过，{bad} 失败")
     return 0 if bad == 0 else 1

@@ -358,7 +358,11 @@ def peek_backlog() -> list[dict]:
 
 
 def add_backlog(items: list[dict], url: str = "", article: str = "") -> list[str]:
-    """把尚未建卡的对象记进跨轮清单；同名只留一条，返回本次新增的名称。"""
+    """把尚未建卡的对象记进跨轮清单；同名只留一条，返回本次新增的名称。
+
+    同名重新登记时以本次非空来源/正文路径覆盖旧值（旧来源可能贴错或已失效），
+    保留 attempts 与 last_attempt，便于看清之前续作过几次。
+    """
     path = backlog_path()
     added: list[str] = []
     with _store_lock(path):
@@ -375,13 +379,14 @@ def add_backlog(items: list[dict], url: str = "", article: str = "") -> list[str
                 if existing.get("state") != "pending":
                     existing["state"] = "pending"
                     changed = True
-                # 早期条目可能没有来源或正文路径，后续带着真实来源再登记时补全。
+                # 本次带非空来源/正文路径时覆盖旧值：早期条目可补全，
+                # 贴错的旧来源也能在重新登记时被纠正，空值不抹掉已有值。
                 new_url = str(raw.get("url") or url or "")
                 new_article = str(raw.get("article") or article or "")
-                if new_url and not existing.get("url"):
+                if new_url and new_url != existing.get("url"):
                     existing["url"] = new_url
                     changed = True
-                if new_article and not existing.get("article"):
+                if new_article and new_article != existing.get("article"):
                     existing["article"] = new_article
                     changed = True
                 continue

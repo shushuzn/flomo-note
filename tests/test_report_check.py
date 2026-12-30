@@ -405,6 +405,19 @@ def _run_all() -> int:
           and f"python scripts/report_check.py --url {URL} --report {nested} "
               "--emit _tmp/report_<slug>.send.txt" in msg, msg[:600])
 
+    import shlex
+    spaced = Path(tempfile.mkdtemp(prefix="rc space_")) / "报 告 目 录" / "report final.txt"
+    buf_sp = io.StringIO()
+    with contextlib.redirect_stdout(buf_sp):
+        rc = _rcpre.main(["--skeleton", "--url", URL, "--out", str(spaced)])
+    msg_sp = buf_sp.getvalue()
+    q_spaced = shlex.quote(str(spaced))
+    check("含空格路径的下一步命令按 shell 规则引用",
+          rc == 0 and spaced.exists()
+          and f"--report {q_spaced} --preflight" in msg_sp
+          and f"--report {q_spaced} --emit" in msg_sp
+          and f"--report {spaced} --preflight" not in msg_sp, msg_sp[:600])
+
     buf2, err2 = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(buf2), contextlib.redirect_stderr(err2):
         rc = _rcpre.main(["--skeleton", "--url", URL])
@@ -577,6 +590,25 @@ def _run_all() -> int:
                          "--emit", str(blocker / "final.txt")])
     check("--emit 写入失败时给明确错误",
           c == 1 and "写入定稿失败" in e and "Traceback" not in e, (c, e))
+
+    emit_dir = Path(tempfile.mkdtemp(prefix="rc_atomic_"))
+    emit_target = emit_dir / "final.txt"
+    emit_target.write_text("旧的定稿\n", encoding="utf-8")
+    real_replace = _rcpre.os.replace
+
+    def _boom_replace(_src, _dst):
+        raise OSError("disk full")
+
+    _rcpre.os.replace = _boom_replace
+    try:
+        c, _o, e = _capture(["--text", good, "--url", URL, "--emit", str(emit_target)])
+        leftovers = [x.name for x in emit_dir.iterdir() if x.name.endswith(".tmp")]
+        check("--emit 替换失败时保留旧定稿且清理临时文件",
+              c == 1 and "写入定稿失败" in e
+              and emit_target.read_text(encoding="utf-8") == "旧的定稿\n"
+              and not leftovers, (c, e, leftovers))
+    finally:
+        _rcpre.os.replace = real_replace
 
     print(f"\n{sum(RESULTS)}/{len(RESULTS)} 通过")
     return 0 if all(RESULTS) else 1

@@ -1182,6 +1182,12 @@ def run_search_paged_cases():
           len(page2.memos) == 5 and page2.memos[0]["id"] == "M58"
           and page2.pages == 1, ([m["id"] for m in page2.memos], page2.pages))
 
+    c_none = Paged(rows)
+    page_none = FC.search_memos_paged(c_none, {"keywords": "x"}, None)
+    check("limit=None 不设条数上限、跨页取尽",
+          len(page_none.memos) == 60 and page_none.stop_reason == "exhausted"
+          and page_none.pages == 2, (len(page_none.memos), page_none.stop_reason))
+
     day = base.strftime("%Y-%m-%d")
     same = [{"id": f"S{i:03d}", "content": "", "created_at": day + " 10:00:00"}
             for i in range(60)]
