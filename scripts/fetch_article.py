@@ -34,6 +34,7 @@
   python scripts/fetch_article.py <url> --via proxy         # 强制走环境代理（不回落）
   python scripts/fetch_article.py <url> --print          # 额外把正文打到 stdout（短文用）
   python scripts/fetch_article.py --resume-backlog        # 按跨轮待建清单继续上一轮素材
+  python scripts/fetch_article.py --drop-backlog "对象,…" # 从跨轮待建清单移除指定对象
 
 退出码：
   0  抽取成功（已写文件）
@@ -74,6 +75,7 @@ _OPTS = [
     Opt("--from-file", "from_file", default=None),
     Opt("--slug", "slug", default=""),
     Opt("--resume-backlog", "resume_backlog", "flag"),
+    Opt("--drop-backlog", "drop_backlog", default=""),
 ]
 
 # 站内专用抽取器。
@@ -689,6 +691,35 @@ def ingest_paste(src: Path, ns: dict) -> int:
     return 0
 
 
+def _backlog_source_error(src: str, items: list[dict]) -> str:
+    """检查待建组来源是否还能续作；可用返回空串，否则返回原因。"""
+    if src.startswith("paste://"):
+        article = next((it.get("article") for it in items if it.get("article")), "") or ""
+        if not article or not Path(article).exists():
+            return f"原粘贴正文不存在：{article or '（未记路径）'}"
+        return ""
+    if src.startswith(("http://", "https://")):
+        return ""
+    return f"没有可用的来源：{src or '（未记来源）'}"
+
+
+def _drop_backlog(raw: str) -> int:
+    """从跨轮待建清单移除指定对象（名称以逗号分隔），无效来源可据此清理。"""
+    names = [x.strip() for x in raw.replace("，", ",").split(",") if x.strip()]
+    if not names:
+        raise UsageError("--drop-backlog 须给出要移除的对象名称（多个用逗号分隔）")
+    removed = round_ledger.remove_backlog(names)
+    unknown = [n for n in names if n not in removed]
+    if removed:
+        print(f"[待建] 已从跨轮清单移除 {len(removed)} 个：{'、'.join(removed)}")
+    if unknown:
+        print(f"[提示] --drop-backlog 中这些不在清单：{'、'.join(unknown)}")
+    remaining = round_ledger.peek_backlog()
+    if remaining:
+        print(round_ledger.backlog_block_message())
+    return 0 if removed else 1
+
+
 def looks_like_term(text: str) -> bool:
     """判断位置参数是「主题词」还是写错的链接。
 
@@ -719,38 +750,48 @@ def main(argv: list[str] | None = None) -> int:
     # URL 是位置参数，选项可在它前后（旧实现把 args[0] 直接当 URL，
     # `--out p.html <url>` 会把 `--out` 当链接、报「不是 http(s) 链接：--out」）。
     ns, pos = parse_options(args, _OPTS, positional_ok=True)
+    if ns["drop_backlog"]:
+        if pos or ns["from_file"] or ns["resume_backlog"]:
+            raise UsageError("--drop-backlog 不能与 URL / --from-file / --resume-backlog 同用")
+        return _drop_backlog(ns["drop_backlog"])
     resume_name = ""
     resume_done = ""
     if ns["resume_backlog"]:
         if pos or ns["from_file"]:
             raise UsageError("--resume-backlog 与位置参数 URL / --from-file 只能给一个")
-        group = round_ledger.next_backlog_group()
-        if group is None:
+        groups = round_ledger.backlog_groups()
+        if not groups:
             print("[待建] 跨轮待建清单为空，没有可续作的对象")
             return 0
-        src, items = group
+        chosen: tuple[str, list[dict]] | None = None
+        for src, items in groups:
+            why = _backlog_source_error(src, items)
+            if why:
+                bad_names = ",".join(it["name"] for it in items)
+                print(f"[跳过] 待建对象「{'、'.join(it['name'] for it in items)}」{why}——"
+                      f"保留在清单；不用时加 --drop-backlog \"{bad_names}\" 移出",
+                      file=sys.stderr)
+                continue
+            chosen = (src, items)
+            break
+        if chosen is None:
+            print("[失败] 跨轮待建清单里没有可用来源的待建对象：修复来源或先 --drop-backlog 移出无效条目",
+                  file=sys.stderr)
+            return 1
+        src, items = chosen
         names = [it["name"] for it in items]
         resume_name = "、".join(names)
         resume_done = ",".join(names)
         print(f"[续作] 待建对象：{resume_name}（来源：{src or '未记'}）")
+        round_ledger.mark_backlog_attempt(names)
         if src.startswith("paste://"):
             article = next((it.get("article") for it in items if it.get("article")), "") or ""
-            if not article or not Path(article).exists():
-                print(f"[失败] 原粘贴正文不存在：{article or '（未记路径）'}——"
-                      "无法按原素材续作，请重新提供原文", file=sys.stderr)
-                return 1
-            round_ledger.mark_backlog_attempt(names)
             ns["from_file"] = article
             ns["slug"] = src[len("paste://"):] or ns["slug"]
             ns["resume_name"] = resume_name
             ns["resume_done"] = resume_done
-        elif src.startswith(("http://", "https://")):
-            round_ledger.mark_backlog_attempt(names)
-            pos = [src]
         else:
-            print(f"[失败] 待建对象「{resume_name}」没有可用的来源："
-                  f"{src or '（未记来源）'}", file=sys.stderr)
-            return 1
+            pos = [src]
     if ns["from_file"]:
         # 粘贴全文与网页抓取是两条入口，同时给会让人以为「抓了又贴了」，判不清以哪份为准
         if pos:

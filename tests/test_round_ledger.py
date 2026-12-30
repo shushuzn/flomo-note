@@ -167,6 +167,20 @@ RL.add_backlog([{"name": "同源甲"}])
 check("重新 --defer 把处理中退回待处理",
       next(x["state"] for x in RL.peek_backlog() if x["name"] == "同源甲") == "pending",
       RL.peek_backlog())
+
+RL.clear_backlog()
+RL.add_backlog([{"name": "旧条目"}], url="", article="")
+RL.add_backlog([{"name": "旧条目", "url": "https://example.com/late",
+                 "article": "/tmp/late.txt"}])
+late = RL.peek_backlog()[0]
+check("重复登记回填缺失的来源与正文路径",
+      late["url"] == "https://example.com/late" and late["article"] == "/tmp/late.txt",
+      late)
+RL.add_backlog([{"name": "另一来源", "url": "https://example.com/other"}])
+groups = RL.backlog_groups()
+check("backlog_groups 按来源分组并保持记入顺序",
+      [g[0] for g in groups] == ["https://example.com/late", "https://example.com/other"]
+      and [x["name"] for x in groups[0][1]] == ["旧条目"], groups)
 RL.clear_backlog()
 check("clear_backlog 清空", RL.peek_backlog() == [], RL.peek_backlog())
 

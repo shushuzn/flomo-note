@@ -498,6 +498,81 @@ def test_resume_backlog_entry():
         round_ledger.clear_backlog()
 
 
+def test_backlog_invalid_skip_and_drop():
+    """坏来源不阻塞后续有效来源；无效条目可用 --drop-backlog 清理。"""
+    import round_ledger
+
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "valid.md"
+        src.write_text("有效待建对象的原文材料，长度足够。", encoding="utf-8")
+        missing = Path(tmp) / "gone.md"
+        out = Path(tmp) / "article_valid.txt"
+        round_ledger.clear_backlog()
+        round_ledger.add_backlog([{"name": "无来源"}], url="", article="")
+        round_ledger.add_backlog([{"name": "坏粘贴", "url": "paste://gone",
+                                   "article": str(missing)}])
+        round_ledger.add_backlog([{"name": "有效对象", "url": "paste://valid",
+                                   "article": str(src)}])
+        buf, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+            code = FA.main(["--resume-backlog", "--out", str(out), "--min-chars", "5"])
+        text, errtext = buf.getvalue(), err.getvalue()
+        check("坏来源被跳过且继续续作后面的有效来源",
+              code == 0 and out.exists() and "[续作] 待建对象：有效对象" in text,
+              (code, text[:300], errtext[:300]))
+        check("跳过提示点名坏来源与 --drop-backlog 出口",
+              errtext.count("[跳过]") == 2 and "无来源" in errtext
+              and "坏粘贴" in errtext and "--drop-backlog" in errtext, errtext[:500])
+        by_name = {x["name"]: x for x in round_ledger.peek_backlog()}
+        check("只为真正续作的对象累计尝试次数",
+              by_name["有效对象"]["attempts"] == 1
+              and by_name["无来源"]["attempts"] == 0
+              and by_name["坏粘贴"]["attempts"] == 0, by_name)
+        with contextlib.redirect_stdout(io.StringIO()):
+            round_ledger.close_round("paste://valid", "exit", "测试收尾")
+        round_ledger.remove_backlog(["有效对象"])
+
+        buf2 = io.StringIO()
+        with contextlib.redirect_stdout(buf2):
+            drop_code = FA.main(["--drop-backlog", "无来源,坏粘贴"])
+        check("--drop-backlog 移除无效条目",
+              drop_code == 0 and "已从跨轮清单移除 2 个" in buf2.getvalue()
+              and round_ledger.peek_backlog() == [], (drop_code, buf2.getvalue()))
+
+        buf3 = io.StringIO()
+        with contextlib.redirect_stdout(buf3):
+            unknown_code = FA.main(["--drop-backlog", "不存在"])
+        check("--drop-backlog 未知名称返回 1 并提示",
+              unknown_code == 1 and "不在清单" in buf3.getvalue(),
+              (unknown_code, buf3.getvalue()))
+
+        round_ledger.clear_backlog()
+        round_ledger.add_backlog([{"name": "坏粘贴", "url": "paste://gone",
+                                   "article": str(missing)}])
+        out2, err2 = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err2):
+            all_bad = FA.main(["--resume-backlog"])
+        check("全部来源都无效时返回 1 并保留条目",
+              all_bad == 1 and "没有可用来源" in err2.getvalue()
+              and len(round_ledger.peek_backlog()) == 1, (all_bad, err2.getvalue()))
+
+        round_ledger.clear_backlog()
+        out3 = io.StringIO()
+        with contextlib.redirect_stdout(out3):
+            empty_code = FA.main(["--resume-backlog"])
+        check("空待建清单续作返回 0 并明说为空",
+              empty_code == 0 and "清单为空" in out3.getvalue(), (empty_code, out3.getvalue()))
+
+        err4 = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err4):
+            bad_use = FA.cli_entry(
+                lambda: FA.main(["--drop-backlog", "x", "https://example.com"]),
+                errors=(), usage_code=1)
+        check("--drop-backlog 与其他入口同用被拦",
+              bad_use == 1 and "不能与" in err4.getvalue(), err4.getvalue())
+        round_ledger.clear_backlog()
+
+
 def test_term_delegates_to_hunt():
     """只给主题词（`绿债` / `chili`）时不许报「不是链接」把话推回用户。
 
@@ -523,7 +598,7 @@ if __name__ == "__main__":
                test_bad_numeric_args,
                test_url_is_positional, test_arxiv_fulltext_url, test_ledger_guard,
                test_from_file_entry, test_resume_backlog_entry,
-               test_term_delegates_to_hunt):
+               test_backlog_invalid_skip_and_drop, test_term_delegates_to_hunt):
         fn()
     ok = all(RESULTS)
     print(f"\n{'全部通过' if ok else '存在失败'}（{len(RESULTS)} 项）")

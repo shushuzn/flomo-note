@@ -13,6 +13,7 @@ import importlib.util
 import io
 import os
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent / "scripts"
@@ -104,7 +105,7 @@ def test_id_dedup_and_batching():
         search_map={"甲": [card(i, f"概念{i}") for i in ids]},
         batch={i: card(i, f"概念{i}") for i in ids},
     )
-    code, out, _err = run(["--keywords", "甲", "--max-full", "20"], client)
+    code, out, _err = run(["--keywords", "甲", "--max-full", "20", "--limit", "12"], client)
     batches = [c for c in client.calls if c[0] == "memo_batch_get"]
     sizes = [len(b[1]["ids"]) for b in batches]
     fetched = [mid for b in batches for mid in b[1]["ids"]]
@@ -124,7 +125,7 @@ def test_default_full_cap_is_explicit():
         search_map={"甲": [card(i, f"概念{i}") for i in ids]},
         batch={i: card(i, f"概念{i}") for i in ids},
     )
-    code, out, _err = run(["--keywords", "甲"], client)
+    code, out, _err = run(["--keywords", "甲", "--limit", "12"], client)
     batches = [c for c in client.calls if c[0] == "memo_batch_get"]
     check("默认上限 8 张", sum(len(b[1]["ids"]) for b in batches) == 8,
           [len(b[1]["ids"]) for b in batches])
@@ -304,7 +305,7 @@ def test_candidate_aggregation():
         search_map={"目标": all_cards},
         batch={c["id"]: c for c in all_cards},
     )
-    code, out, _err = run(["--keywords", "目标", "--max-full", "3"], client)
+    code, out, _err = run(["--keywords", "目标", "--max-full", "3", "--limit", "20"], client)
     fetched = [mid for c in client.calls if c[0] == "memo_batch_get"
                for mid in c[1]["ids"]]
     check("聚合摘要输出组数与同签名组", "候选聚合" in out and "同签名多卡 1 组" in out,
@@ -314,14 +315,39 @@ def test_candidate_aggregation():
     check("聚合路径退出码 0", code == 0, code)
 
 
-def test_limit_warning_and_duplicate_hits():
-    """--limit 超服务端 50 要告警并按 50 发；跨关键词同 id 只打印一次快照。"""
+def _dated_card(mid: str, day: str, concept: str = "") -> dict:
+    c = card(mid, concept or f"概念{mid}")
+    c["created_at"] = day + " 10:00:00"
+    return c
+
+
+class PagedClient:
+    """按 `end_date` 过滤并模拟服务端单页 50 条的检索回包。"""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.calls = []
+
+    def tool(self, name, args=None):
+        args = dict(args or {})
+        self.calls.append((name, args))
+        if name == "memo_search":
+            end = args.get("end_date") or "9999-12-31"
+            rows = [m for m in self.rows if m["created_at"][:10] <= end]
+            rows.sort(key=lambda m: m["created_at"], reverse=True)
+            return {"structuredContent": {"memos": rows[:args.get("limit", 10)]}}
+        if name == "memo_batch_get":
+            return {"structuredContent": {"memos": []}}
+        raise AssertionError(f"未预置的工具调用：{name}")
+
+
+def test_duplicate_hits_and_page_cap():
+    """跨关键词同 id 只打印一次快照；单次请求遵守服务端 50 上限。"""
     same = card("SAME", "同一张卡")
     client = FakeClient(search_map={"甲": [same], "乙": [same]}, batch={"SAME": same})
-    code, out, err = run(["--keywords", "甲,乙", "--limit", "100"], client)
+    code, out, _err = run(["--keywords", "甲,乙", "--limit", "100"], client)
     searches = [c[1] for c in client.calls if c[0] == "memo_search"]
-    check("超限按 50 发且提示", all(a.get("limit") == 50 for a in searches)
-          and "上限 50" in err, (searches, err[:160]))
+    check("单次请求按 50 发", all(a.get("limit") == 50 for a in searches), searches)
     listed = [ln for ln in out.splitlines()
               if ln.lstrip().startswith("SAME | 100 字 | AI/测试 | 同一张卡")]
     fulls = [ln for ln in out.splitlines()
@@ -332,6 +358,35 @@ def test_limit_warning_and_duplicate_hits():
     check("退出码 0", code == 0, code)
 
 
+def test_limit_paginates_beyond_50():
+    """--limit 70 要按日期游标翻页取满，不再停在 50 条。"""
+    base = datetime(2026, 1, 1)
+    rows = [_dated_card(f"P{i:03d}", (base + timedelta(days=i)).strftime("%Y-%m-%d"))
+            for i in range(70)]
+    client = PagedClient(rows)
+    code, out, _err = run(["--keywords", "甲", "--limit", "70", "--no-full"], client)
+    searches = [a for n, a in client.calls if n == "memo_search"]
+    check("按日期游标翻页取超过 50 条",
+          len(searches) == 2 and searches[0].get("limit") == 50
+          and "end_date" in searches[1] and "→ 70 条" in out,
+          (searches, out[:300]))
+    check("翻页次数在抬头可见", "翻页 2 次" in out, out[:300])
+    check("汇总计满 70 张", "[汇总] 唯一卡 70 张" in out, out[-200:])
+    check("退出码 0", code == 0, code)
+
+
+def test_limit_stalled_is_explicit():
+    """整页同一天导致日期游标无法前进时，明确标截断而不是冒充已扫完。"""
+    day = datetime(2026, 1, 1).strftime("%Y-%m-%d")
+    rows = [_dated_card(f"S{i:03d}", day) for i in range(60)]
+    client = PagedClient(rows)
+    code, out, err = run(["--keywords", "甲", "--limit", "80", "--no-full"], client)
+    check("同日满页无法前进时输出标截断",
+          "截断：日期游标无法前进" in out and "→ 50 条" in out, out[:300])
+    check("告警写明日期游标无法前进", "日期游标无法前进" in err, err[:200])
+    check("退出码 0（清单仍可用）", code == 0, code)
+
+
 if __name__ == "__main__":
     for fn in (test_per_keyword_calls, test_id_dedup_and_batching,
                test_default_full_cap_is_explicit, test_explicit_ids,
@@ -339,7 +394,8 @@ if __name__ == "__main__":
                test_no_full, test_failure_not_empty, test_recommended_mode,
                test_bad_numeric_args, test_recommended_writes_postcheck, test_bad_option_syntax,
                test_concept_line_with_blank_after_tags,
-               test_candidate_aggregation, test_limit_warning_and_duplicate_hits):
+               test_candidate_aggregation, test_duplicate_hits_and_page_cap,
+               test_limit_paginates_beyond_50, test_limit_stalled_is_explicit):
         fn()
     ok = all(RESULTS)
     print(f"\n{'全部通过' if ok else '存在失败'}（{len(RESULTS)} 项）")

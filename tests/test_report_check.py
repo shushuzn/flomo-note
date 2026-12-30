@@ -18,6 +18,8 @@
 
 COVERS = ("report_check",)
 
+import contextlib
+import io
 import json
 import os
 import sys
@@ -390,6 +392,135 @@ def _run_all() -> int:
     check("补全骨架后预检通过", rc == 0, f"退出码 {rc}")
     rc = _run(filled)
     check("补全骨架后正式校验通过", rc == 0, f"退出码 {rc}")
+
+    # 13. 骨架落盘后的下一步命令、stdout 模式与失败分支
+    nested = Path(tempfile.mkdtemp(prefix="rc_skel2_")) / "sub" / "report.txt"
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = _rcpre.main(["--skeleton", "--url", URL, "--out", str(nested)])
+    msg = buf.getvalue()
+    check("骨架输出目录自动创建并给出两条下一步命令",
+          rc == 0 and nested.exists()
+          and f"python scripts/report_check.py --report {nested} --preflight" in msg
+          and f"python scripts/report_check.py --url {URL} --report {nested} "
+              "--emit _tmp/report_<slug>.send.txt" in msg, msg[:600])
+
+    buf2, err2 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(buf2), contextlib.redirect_stderr(err2):
+        rc = _rcpre.main(["--skeleton", "--url", URL])
+    check("骨架省略 --out 打到 stdout 并在 stderr 提示落盘",
+          rc == 0 and "新建 2 张，更新 1 张。" in buf2.getvalue()
+          and "--out" in err2.getvalue() and "--report" in err2.getvalue(),
+          (buf2.getvalue()[:120], err2.getvalue()))
+
+    buf3, err3 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(buf3), contextlib.redirect_stderr(err3):
+        rc = _rcpre.main(["--skeleton"])
+    check("骨架缺 --url 被拦", rc == 1 and "缺 --url" in err3.getvalue(), err3.getvalue())
+
+    buf4, err4 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(buf4), contextlib.redirect_stderr(err4):
+        rc = _rcpre.main(["--skeleton", "--url", "https://example.com/unknown"])
+    check("骨架遇到未入账 URL 被拦",
+          rc == 1 and "账本里没有这条素材" in err4.getvalue(), err4.getvalue())
+
+    unclosed_dir = tempfile.mkdtemp(prefix="rc_skel3_")
+    unclosed = Path(unclosed_dir) / "rounds.json"
+    unclosed.write_text(json.dumps({
+        "rounds": [{
+            "url": URL, "article": "", "opened_at": "t", "closed_at": "",
+            "outcome": "published", "detail": "MjY0MTIzNTAw", "updated": "",
+        }]
+    }, ensure_ascii=False), encoding="utf-8")
+    os.environ["FLOMO_ROUND_LEDGER"] = str(unclosed)
+    buf5, err5 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(buf5), contextlib.redirect_stderr(err5):
+        rc = _rcpre.main(["--skeleton", "--url", URL])
+    check("骨架遇到未关账被拦", rc == 1 and "还没关账" in err5.getvalue(), err5.getvalue())
+
+    _prepare(["MjY0MTIzNTAw"], outcome="skipped")
+    buf6, err6 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(buf6), contextlib.redirect_stderr(err6):
+        rc = _rcpre.main(["--skeleton", "--url", URL])
+    check("骨架遇到无已建卡轮次被拦",
+          rc == 1 and "没有已建卡" in err6.getvalue(), err6.getvalue())
+
+    import verify_card
+    orig_fetch, orig_many = verify_card.fetch, verify_card.fetch_many
+
+    def _skeleton_with(make_memo):
+        _prepare(["MjY0MTIzNTAw"])
+        verify_card.fetch_many = lambda memo_ids, client=None: {
+            mid: make_memo(mid) for mid in memo_ids}
+        verify_card.fetch = lambda memo_id, client=None: make_memo(memo_id)
+        out_s, err_s = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out_s), contextlib.redirect_stderr(err_s):
+                code = _rcpre.main(["--skeleton", "--url", URL])
+        finally:
+            verify_card.fetch, verify_card.fetch_many = orig_fetch, orig_many
+        return code, err_s.getvalue()
+
+    code, err = _skeleton_with(
+        lambda mid: (_ for _ in ()).throw(RuntimeError("远端超时")))
+    check("骨架云端回读失败时报具体 id",
+          code == 1 and "回读失败" in err and "远端超时" in err, err)
+
+    code, err = _skeleton_with(
+        lambda mid: {"id": mid, "content": "#产业/游戏<br>\n<br>\n正文\n",
+                     "word_count": 10})
+    check("骨架缺概念名行时报错", code == 1 and "概念名行" in err, err)
+
+    code, err = _skeleton_with(
+        lambda mid: {"id": mid, "content": "正文<br>\n蓝图<br>\n",
+                     "word_count": 10})
+    check("骨架缺标签时报错", code == 1 and "没有标签" in err, err)
+
+    code, err = _skeleton_with(
+        lambda mid: {"id": mid, "content": "#产业/游戏<br>\n蓝图<br>\n正文\n",
+                     "word_count": None})
+    check("骨架缺实测字数时报错", code == 1 and "未给实测字数" in err, err)
+
+    # 14. --report 文件入口：预检与正式校验均直接读文件
+    _prepare(list(CARDS)[:2])
+    report_dir = Path(tempfile.mkdtemp(prefix="rc_report_"))
+    good_file = report_dir / "report.txt"
+    good_file.write_text(good, encoding="utf-8")
+    bad_file = report_dir / "bad.txt"
+    bad_file.write_text("建了 2 张卡。\n\nPS：待补一句评价。", encoding="utf-8")
+    out_s, err_s = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out_s), contextlib.redirect_stderr(err_s):
+        rc = _rcpre.main(["--report", str(good_file), "--preflight"])
+    check("--report 文件预检通过", rc == 0, (rc, err_s.getvalue()))
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        rc = _rcpre.main(["--report", str(bad_file), "--preflight"])
+    check("--report 文件预检能拦住占位文本", rc == 1, rc)
+    out_s, err_s = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out_s), contextlib.redirect_stderr(err_s):
+        rc = _rcpre.main(["--report", str(good_file), "--url", URL])
+    check("--report 文件正式校验通过", rc == 0, (rc, err_s.getvalue()))
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        rc = _rcpre.main(["--report", str(bad_file), "--url", URL])
+    check("--report 文件正式校验拦半句报告", rc == 1, rc)
+
+    buf7, err7 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(buf7), contextlib.redirect_stderr(err7):
+        rc = _rcpre.main(["--url", URL])
+    check("既无 --report 也无 --text 被拦", rc == 1 and "缺 --report 或 --text" in err7.getvalue(),
+          err7.getvalue())
+
+    buf8, err8 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(buf8), contextlib.redirect_stderr(err8):
+        rc = _rcpre.main(["--text", good])
+    check("正式校验缺 --url 被拦", rc == 1 and "缺 --url" in err8.getvalue(),
+          err8.getvalue())
+
+    os.environ["FLOMO_ROUND_LEDGER"] = str(unclosed)
+    buf9, err9 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(buf9), contextlib.redirect_stderr(err9):
+        rc = _rcpre.main(["--text", good, "--url", URL])
+    check("正式校验遇到未关账被拦", rc == 1 and "还没关账" in err9.getvalue(),
+          err9.getvalue())
 
     print(f"\n{sum(RESULTS)}/{len(RESULTS)} 通过")
     return 0 if all(RESULTS) else 1

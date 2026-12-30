@@ -44,8 +44,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import net_util
@@ -712,6 +713,83 @@ def _result_memos(result: object) -> list[Any]:
     """
     memos = tool_data(result).get("memos")
     return memos if isinstance(memos, list) else []
+
+
+SEARCH_PAGE_LIMIT = 50
+
+
+class SearchPage(NamedTuple):
+    """`memo_search` 按日期游标翻页后的结果与终止原因。
+
+    `stop_reason`：exhausted（服务端已无更多）/ limit（达到调用方上限）/
+    stalled（整页同一天，日期游标无法继续前进，结果被截断）。
+    `oldest_date` 是已收集条目里最旧的 `created_at` 日期（YYYY-MM-DD，可能为空）。
+    """
+
+    memos: list[dict]
+    stop_reason: str
+    pages: int
+    oldest_date: str
+
+
+def _memo_day(memo: dict) -> str:
+    day = str(memo.get("created_at") or "")[:10]
+    return day if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) else ""
+
+
+def _oldest_day(memos: list[dict]) -> str:
+    days = [d for d in (_memo_day(m) for m in memos) if d]
+    return min(days) if days else ""
+
+
+def search_memos_paged(client: FlomoClient, params: dict[str, object], limit: int,
+                       accept: Callable[[dict], bool] | None = None) -> SearchPage:
+    """按 `end_date` 日期游标翻 `memo_search`，最多收集 `limit` 条（按 id 去重）。
+
+    `memo_search` 单次封顶 50 且不认 offset；`params` 里已有的 `end_date` 作为
+    起始截止日期继续往前翻。`accept` 用来在客户端做精确过滤（如标签前缀命中的
+    精确剔除），只有 accepted 的条目计入 `limit`。分页终止只看服务端原始回包：
+    原始页不足 50 条才算 exhausted；整页同一天时日期游标无法前进，标 stalled。
+    """
+    if limit <= 0:
+        return SearchPage([], "exhausted", 0, "")
+    base = {k: v for k, v in params.items() if k not in ("limit", "end_date")}
+    end_date = str(params.get("end_date") or "")
+    collected: list[dict] = []
+    seen: set[str] = set()
+    pages = 0
+    while True:
+        req: dict[str, object] = dict(base)
+        req["limit"] = SEARCH_PAGE_LIMIT
+        if end_date:
+            req["end_date"] = end_date
+        raw = _result_memos(client.tool("memo_search", req))
+        pages += 1
+        if not raw:
+            return SearchPage(collected[:limit], "exhausted", pages, _oldest_day(collected))
+        for m in raw:
+            mid = str(m.get("id") or "")
+            if mid:
+                if mid in seen:
+                    continue
+                seen.add(mid)
+            if accept is not None and not accept(m):
+                continue
+            collected.append(m)
+        if len(collected) >= limit:
+            # 本页还有剩余 accepted 条目，或整页可能还有下一页：都算被 limit 截住。
+            more = len(collected) > limit or len(raw) >= SEARCH_PAGE_LIMIT
+            reason = "limit" if more else "exhausted"
+            return SearchPage(collected[:limit], reason, pages, _oldest_day(collected[:limit]))
+        if len(raw) < SEARCH_PAGE_LIMIT:
+            return SearchPage(collected[:limit], "exhausted", pages, _oldest_day(collected))
+        raw_days = [d for d in (_memo_day(m) for m in raw) if d]
+        if not raw_days:
+            return SearchPage(collected[:limit], "stalled", pages, _oldest_day(collected))
+        oldest = min(raw_days)
+        if oldest == end_date:
+            return SearchPage(collected[:limit], "stalled", pages, _oldest_day(collected))
+        end_date = oldest
 
 
 def _exact_content_dup(client: FlomoClient, content: str) -> str | None:

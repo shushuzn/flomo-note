@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import legacy_audit
+from cli_util import UsageError
 
 COVERS = ("legacy_audit",)
 
@@ -109,7 +110,61 @@ def test_tag_pagination_and_truncation():
     ok2 = (rc2 == 2 and "[截断]" in err2.getvalue() and "体检 50 张" in out2.getvalue())
     print(("PASS" if ok2 else "FAIL") + "  达到 limit 未扫完返回 2 并提示截断"
           + ("" if ok2 else f"  <- rc={rc2}, err={err2.getvalue()[:160]}"))
-    return ok and ok2
+
+    # 截断后续扫：给出按最旧日期续扫的 --end-date 命令
+    oldest_first = (base + timedelta(days=20)).strftime("%Y-%m-%d")
+    ok3 = f"--end-date {oldest_first}" in err2.getvalue()
+    print(("PASS" if ok3 else "FAIL") + "  截断输出给出续扫游标命令"
+          + ("" if ok3 else f"  <- err={err2.getvalue()[:240]}"))
+
+    # --end-date 作为分段起点：只扫截止日（含）之前，且截断后能继续往前
+    cutoff = (base + timedelta(days=40)).strftime("%Y-%m-%d")
+    client3 = PagedClient(cards)
+    out3, err3 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out3), contextlib.redirect_stderr(err3):
+        rc3 = legacy_audit.main(["--tag", "时政/人事", "--limit", "20",
+                                 "--end-date", cutoff], client=client3)
+    calls3 = [a for n, a in client3.calls if n == "memo_search"]
+    ok4 = (rc3 == 2 and calls3 and calls3[0].get("end_date") == cutoff
+           and "体检 20 张" in out3.getvalue()
+           and f"--end-date {(base + timedelta(days=21)).strftime('%Y-%m-%d')}"
+           in err3.getvalue())
+    print(("PASS" if ok4 else "FAIL") + "  --end-date 限定截止日期并继续给游标"
+          + ("" if ok4 else f"  <- rc={rc3}, calls={calls3}, err={err3.getvalue()[:240]}"))
+
+    client4 = PagedClient(cards)
+    out4, err4 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out4), contextlib.redirect_stderr(err4):
+        rc4 = legacy_audit.main(["--tag", "时政/人事", "--limit", "80",
+                                 "--end-date", cutoff], client=client4)
+    ok5 = rc4 == 0 and "体检 41 张" in out4.getvalue()
+    print(("PASS" if ok5 else "FAIL") + "  --end-date 范围内可一次扫完"
+          + ("" if ok5 else f"  <- rc={rc4}, out={out4.getvalue()[-160:]}"))
+
+    # 同一天卡片超过单页 50：日期游标无法前进，必须标截断且不冒充全扫
+    day = base.strftime("%Y-%m-%d")
+    same = [{"id": f"S{i:03d}", "content": clean, "tags": ["时政/人事"],
+             "created_at": day + " 10:00:00"} for i in range(60)]
+    client5 = PagedClient(same)
+    out5, err5 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out5), contextlib.redirect_stderr(err5):
+        rc5 = legacy_audit.main(["--tag", "时政/人事", "--limit", "80"], client=client5)
+    ok6 = (rc5 == 2 and "日期游标无法前进" in err5.getvalue()
+           and "体检 50 张" in out5.getvalue())
+    print(("PASS" if ok6 else "FAIL") + "  同日满页无法前进时截断返回 2"
+          + ("" if ok6 else f"  <- rc={rc5}, err={err5.getvalue()[:200]}"))
+
+    try:
+        legacy_audit.main(["--tag", "时政/人事",
+                          "--end-date", f"{base.year}/01/01"],
+                          client=PagedClient(cards))
+        bad_date = "未拦下"
+    except UsageError as exc:
+        bad_date = str(exc)
+    ok7 = "--end-date" in bad_date and "YYYY-MM-DD" in bad_date
+    print(("PASS" if ok7 else "FAIL") + "  非法 --end-date 报用法错"
+          + ("" if ok7 else f"  <- {bad_date}"))
+    return ok and ok2 and ok3 and ok4 and ok5 and ok6 and ok7
 
 
 def run_case(name, content, want):

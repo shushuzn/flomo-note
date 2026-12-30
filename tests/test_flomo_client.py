@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent / "scripts"
@@ -1144,6 +1145,53 @@ def run_cache_invalidation_cases():
                 sys.modules[name] = mod
 
 
+def run_search_paged_cases():
+    """memo_search 日期游标分页：过滤、耗尽、limit 与同日停滞都要可判。"""
+    base = datetime(2026, 1, 1)
+
+    class Paged:
+        def __init__(self, rows):
+            self.rows = rows
+            self.calls = []
+
+        def tool(self, name, args=None):
+            args = dict(args or {})
+            self.calls.append((name, args))
+            if name != "memo_search":
+                raise AssertionError(name)
+            end = args.get("end_date") or "9999-12-31"
+            rows = [m for m in self.rows if m["created_at"][:10] <= end]
+            rows.sort(key=lambda m: m["created_at"], reverse=True)
+            return {"structuredContent": {"memos": rows[:args.get("limit", 10)]}}
+
+    rows = [{"id": f"M{i:02d}", "content": "",
+             "created_at": (base + timedelta(days=i)).strftime("%Y-%m-%d") + " 10:00:00"}
+            for i in range(60)]
+    c = Paged(rows)
+    page = FC.search_memos_paged(c, {"keywords": "x"}, 80)
+    check("search_memos_paged 跨页取全 60 条",
+          len(page.memos) == 60 and page.pages == 2
+          and page.stop_reason == "exhausted", (len(page.memos), page.pages, page.stop_reason))
+    check("第二页带上日期游标", "end_date" in c.calls[1][1], c.calls[1][1])
+    check("每页请求上限 50", all(a.get("limit") == 50 for _n, a in c.calls), c.calls)
+
+    c2 = Paged(rows)
+    page2 = FC.search_memos_paged(c2, {"keywords": "x"}, 5,
+                                  accept=lambda m: int(m["id"][1:]) % 2 == 0)
+    check("accept 过滤后按 limit 收口且保留顺序",
+          len(page2.memos) == 5 and page2.memos[0]["id"] == "M58"
+          and page2.pages == 1, ([m["id"] for m in page2.memos], page2.pages))
+
+    day = base.strftime("%Y-%m-%d")
+    same = [{"id": f"S{i:03d}", "content": "", "created_at": day + " 10:00:00"}
+            for i in range(60)]
+    c3 = Paged(same)
+    page3 = FC.search_memos_paged(c3, {"keywords": "x"}, 80)
+    check("整页同一天标 stalled 且不冒充扫完",
+          page3.stop_reason == "stalled" and len(page3.memos) == 50 and page3.pages == 2,
+          (page3.stop_reason, len(page3.memos), page3.pages))
+
+
 if __name__ == "__main__":
     run_norm_cases()
     run_readback_cases()
@@ -1163,6 +1211,7 @@ if __name__ == "__main__":
     run_init_retry_cases()
     run_session_reuse_cases()
     run_cache_invalidation_cases()
+    run_search_paged_cases()
     print("---")
     print("全部通过" if all(RESULTS) else "存在失败用例")
     sys.exit(0 if all(RESULTS) else 1)

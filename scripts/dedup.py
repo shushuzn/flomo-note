@@ -6,7 +6,8 @@
 手抄错一位就指向另一张卡（H5 明令禁止）。
 
 本脚本按 H3 的逐次现查口径执行：
-- **每个关键词单独调用一次**，每次返回单独成块打印，不合并成一张表；
+- **每个关键词单独一路查询**，每路结果单独成块打印，不合并成一张表；
+  单次 `memo_search` 封顶 50，`--limit` 更大时按日期游标自动翻页；
 - 再做 id 去重与自动分批取全文（服务端单次上限 10 张），不手抄任何 id；
 - 末尾给出程序提取的 id 清单，供后续 `memo_batch_get` / 复盘直接引用。
 
@@ -44,6 +45,7 @@ from flomo_client import (  # noqa: E402
     ServerRefusal,
     _result_memos,
     load_token,
+    search_memos_paged,
 )
 from memo_util import memo_signature  # noqa: E402
 
@@ -203,18 +205,26 @@ def _filter_new_hits(memos: list[dict], printed: set[str]) -> tuple[list[dict], 
     return fresh, dup
 
 
-def search_one(client: FlomoClient, label: str, args: dict,
+def search_one(client: FlomoClient, label: str, params: dict, limit: int,
                printed: set[str] | None = None) -> list[dict]:
-    """执行一次检索并**单独打印本次返回**（H3：每次调用的结果不许被合并掩盖）。
+    """执行一路检索并**单独打印本路返回**（H3：每次调用的结果不许被合并掩盖）。
 
-    同一 id 跨关键词/标签命中时只打印首次快照，后续调用仍在抬头报总数与
-    「已见 N 条」，避免重复快照挤满输出（H3 的逐次调用与逐次计数不变）。
+    `--limit` 超过单次上限 50 时按日期游标翻页到 limit 或服务端耗尽；整页同一天
+    无法前进则明确标截断。同一 id 跨关键词/标签命中时只打印首次快照，后续仍在
+    抬头报总数与「已见 N 条」，避免重复快照挤满输出（逐路查询与逐路计数不变）。
     """
-    res = client.tool("memo_search", args)
-    memos = _result_memos(res)
+    page = search_memos_paged(client, params, limit)
+    memos = page.memos
     seen_printed = printed if printed is not None else set()
     fresh, dup = _filter_new_hits(memos, seen_printed)
     suffix = f"（已见 {dup} 条跳过）" if dup else ""
+    if page.pages > 1:
+        suffix += f"（翻页 {page.pages} 次）"
+    if page.stop_reason == "stalled":
+        suffix += "（截断：日期游标无法前进）"
+        print(f"[告警] {label} 已翻 {page.pages} 页但整页同一天，"
+              f"日期游标无法前进；只取到 {len(memos)} 条（未达 --limit {limit}）",
+              file=sys.stderr)
     print(f"── {label} → {len(memos)} 条{suffix}")
     if not memos:
         print("   （无命中）")
@@ -285,11 +295,6 @@ def main(argv: list[str] | None = None, client=None) -> int:
 
     if not keywords_raw and not tag and not anchor and not ids_raw:
         raise UsageError("至少给 --keywords / --tag / --id / --ids 之一")
-    search_limit = min(limit, 50)
-    if (keywords_raw or tag) and limit > 50:
-        print(f"[提示] --limit {limit} 超过 memo_search 单次上限 50，"
-              "本次按 50 查；更多候选请拆关键词或加 --tag", file=sys.stderr)
-
     # 末行 `[汇总]` 是「到底查了几张」的唯一依据，而它恰好在输出最末——接
     # `| head -N` 一截就没了，剩下的正文看起来完全正常，于是「查了但没读到结论」
     # 会被当成「查过、无命中」。抬头先把这件事说出来，让截断可见。
@@ -337,14 +342,14 @@ def main(argv: list[str] | None = None, client=None) -> int:
                 idx += 1
                 memos = search_one(
                     client, f"关键词 {idx}/{total}：{kw}",
-                    {"keywords": kw, "limit": search_limit}, printed_hits
+                    {"keywords": kw}, limit, printed_hits
                 )
                 collect(memos, seen, snapshots)
             if tag:
                 idx += 1
                 memos = search_one(
                     client, f"标签 {idx}/{total}：{tag}",
-                    {"tag": tag, "limit": search_limit}, printed_hits
+                    {"tag": tag}, limit, printed_hits
                 )
                 collect(memos, seen, snapshots)
     except ServerRefusal as exc:

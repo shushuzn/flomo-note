@@ -407,10 +407,16 @@ def main(argv=None) -> int:
             out_path = Path(args.out)
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_text(skeleton, encoding="utf-8")
-            print(f"{summary}，已写入 {args.out}；补全占位后先 --preflight 再正式校验")
+            print(f"{summary}，已写入 {args.out}")
+            print("[下一步] 补全占位后预检："
+                  f"python scripts/report_check.py --report {args.out} --preflight")
+            print("[下一步] 正式对账并落定稿："
+                  f"python scripts/report_check.py --url {args.url} "
+                  f"--report {args.out} --emit _tmp/report_<slug>.send.txt")
         else:
             print(skeleton, end="")
-            print(f"{summary}（未写文件；加 --out 可落盘）", file=sys.stderr)
+            print(f"{summary}（未写文件；加 --out 可落盘，之后用 --report 文件校验）",
+                  file=sys.stderr)
         return 0
     if not args.report and not args.text:
         print("[报告校验] 缺 --report 或 --text", file=sys.stderr)

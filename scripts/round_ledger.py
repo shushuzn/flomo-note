@@ -375,6 +375,15 @@ def add_backlog(items: list[dict], url: str = "", article: str = "") -> list[str
                 if existing.get("state") != "pending":
                     existing["state"] = "pending"
                     changed = True
+                # 早期条目可能没有来源或正文路径，后续带着真实来源再登记时补全。
+                new_url = str(raw.get("url") or url or "")
+                new_article = str(raw.get("article") or article or "")
+                if new_url and not existing.get("url"):
+                    existing["url"] = new_url
+                    changed = True
+                if new_article and not existing.get("article"):
+                    existing["article"] = new_article
+                    changed = True
                 continue
             entry = {
                 "name": name,
@@ -394,7 +403,7 @@ def add_backlog(items: list[dict], url: str = "", article: str = "") -> list[str
 
 
 def remove_backlog(names: list[str]) -> list[str]:
-    """从清单移除已完成的对象，返回真正移除了的名称。"""
+    """从清单移除指定对象（完成或主动放弃），返回真正移除了的名称。"""
     targets = {str(n).strip() for n in names if str(n).strip()}
     if not targets:
         return []
@@ -426,17 +435,21 @@ def next_backlog() -> dict | None:
     return group[1][0] if group else None
 
 
+def backlog_groups() -> list[tuple[str, list[dict]]]:
+    """按来源 URL 分组（按首次出现顺序），同来源对象保持记入顺序。"""
+    grouped: dict[str, list[dict]] = {}
+    for it in peek_backlog():
+        grouped.setdefault(it.get("url") or "", []).append(it)
+    return list(grouped.items())
+
+
 def next_backlog_group() -> tuple[str, list[dict]] | None:
     """取最早来源 URL 及其全部待建对象；清单为空返回 None。
 
     同一篇素材留下的多个待建对象一次续作处理，避免每个对象都重抓同一 URL。
     """
-    items = peek_backlog()
-    if not items:
-        return None
-    src = items[0].get("url") or ""
-    same = [it for it in items if (it.get("url") or "") == src]
-    return src, same
+    groups = backlog_groups()
+    return groups[0] if groups else None
 
 
 def mark_backlog_attempt(names: list[str]) -> list[str]:
@@ -465,12 +478,10 @@ def backlog_block_message() -> str:
     items = peek_backlog()
     if not items:
         return ""
-    grouped: dict[str, list[dict]] = {}
-    for it in items:
-        grouped.setdefault(it.get("url") or "", []).append(it)
+    groups = backlog_groups()
     lines = [f"[待建] 跨轮待建清单还有 {len(items)} 个对象未建卡"
-             f"（{len(grouped)} 个来源）："]
-    for src, its in grouped.items():
+             f"（{len(groups)} 个来源）："]
+    for src, its in groups:
         parts = []
         for it in its:
             attempts = int(it.get("attempts") or 0)

@@ -7,6 +7,7 @@
 
 用法:
   python scripts/legacy_audit.py --tag "时政/人事"
+  python scripts/legacy_audit.py --tag "时政/人事" --end-date <YYYY-MM-DD> --limit 80
   python scripts/legacy_audit.py --ids "id1,id2"
 
 判据不在这里新写：格式与内容项直接跑 validate_memo.check；干部题另判
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import re
 import sys
+from datetime import date
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -32,6 +34,7 @@ from flomo_client import (  # noqa: E402
     FlomoError,
     _result_memos,
     load_token,
+    search_memos_paged,
 )
 from memo_util import has_tag_token, memo_signature, undo_render_blank  # noqa: E402
 
@@ -39,6 +42,8 @@ _OPTS = [
     Opt("--tag", "tag", default="", hint="按标签体检一簇存量卡"),
     Opt("--ids", "ids_raw", default="", hint="；多个 id 请用逗号在一次里给全"),
     Opt("--limit", "limit", "int", low=1, default=100),
+    Opt("--end-date", "end_date", default="",
+        hint="只扫该日期（含）之前的卡；截断后用输出给的 --end-date 分段续扫"),
     Opt("--current", "current_raw", default="",
         hint="本轮卡 id（逗号分隔）；默认取最近一次建卡关账的 id"),
 ]
@@ -46,8 +51,6 @@ _OPTS = [
 # 任职动作词：概念名写成「某人任某职」「某职由某接任」，描述的是那一次人事动作，
 # 换一个时点就不成立（H6b 第 ④ 条），不是对象名。
 _APPOINT_RE = re.compile(r"(?<![主责信])任(?!务|天堂|何|性|期)|当选|履新|接任|卸任|调任|出任")
-# `memo_search` 单次服务端封顶 50，且不认 offset；按 `end_date` 日期游标往后翻。
-SEARCH_PAGE_LIMIT = 50
 # 干部簇标签：音译名的「名·姓」形态只在这一簇里读成人名卡，避免误伤译名机构。
 _CADRE_TAGS = ("人事", "反腐", "统战", "干部")
 # 带省级地名的「A·B」多是活动/品牌名（如「寻美江西·橙乡有约」），不是音译人名。
@@ -151,43 +154,19 @@ def classify_findings(ids: list[str], contents: dict[str, str],
     return groups
 
 
-def _collect_tag_ids(client: FlomoClient, tag: str, limit: int) -> tuple[list[str], bool]:
+def _collect_tag_ids(client: FlomoClient, tag: str, limit: int,
+                     end_date: str = "") -> tuple[list[str], str, str]:
     """按标签精确取卡 id（服务端按前缀返回，翻页后仍逐张核精确标签）。
 
-    返回 `(ids, truncated)`：达到 `--limit` 或日期游标无法前进时 `truncated=True`，
-    调用方必须明说「没扫完」，不能把截断当成「全簇干净」。
+    分页与终止原因走 `search_memos_paged`；返回 `(ids, stop_reason, oldest_date)`，
+    `stop_reason != "exhausted"` 时必须明说「没扫完」，不能把截断当成「全簇干净」。
     """
-    ids: list[str] = []
-    seen_ids: set[str] = set()
-    end_date = ""
-    while len(ids) < limit:
-        params: dict[str, object] = {"tag": tag, "limit": SEARCH_PAGE_LIMIT}
-        if end_date:
-            params["end_date"] = end_date
-        res = client.tool("memo_search", params)
-        memos = _result_memos(res)
-        if not memos:
-            return ids, False
-        for m in memos:
-            mid = str(m.get("id") or "")
-            if not mid or mid in seen_ids:
-                continue
-            seen_ids.add(mid)
-            if _has_tag(m, tag) and mid not in ids:
-                ids.append(mid)
-        if len(memos) < SEARCH_PAGE_LIMIT:
-            return ids[:limit], False
-        if len(ids) >= limit:
-            return ids[:limit], True
-        days = [(m.get("created_at") or "")[:10] for m in memos]
-        days = [d for d in days if re.match(r"^\d{4}-\d{2}-\d{2}$", d)]
-        if not days:
-            return ids, True
-        oldest = min(days)
-        if oldest == end_date:
-            return ids, True
-        end_date = oldest
-    return ids[:limit], True
+    params: dict[str, object] = {"tag": tag}
+    if end_date:
+        params["end_date"] = end_date
+    page = search_memos_paged(client, params, limit, accept=lambda m: _has_tag(m, tag))
+    ids = [str(m.get("id")) for m in page.memos if m.get("id")]
+    return ids, page.stop_reason, page.oldest_date
 
 
 def main(argv: list[str] | None = None, client=None) -> int:
@@ -211,17 +190,32 @@ def main(argv: list[str] | None = None, client=None) -> int:
             print(f"[失败] 体检未能进行：{exc}", file=sys.stderr)
             return 1
 
+    end_date = ns["end_date"]
+    if end_date:
+        try:
+            date.fromisoformat(end_date)
+        except ValueError as exc:
+            raise UsageError("--end-date 须为 YYYY-MM-DD 日期") from exc
+
     ids = [s.strip() for s in ids_raw.split(",") if s.strip()]
     truncated = False
     if tag:
-        tag_ids, truncated = _collect_tag_ids(client, tag, ns["limit"])
+        tag_ids, stop_reason, oldest_date = _collect_tag_ids(
+            client, tag, ns["limit"], end_date)
         for mid in tag_ids:
             if mid not in ids:
                 ids.append(mid)
+        truncated = stop_reason != "exhausted"
         if truncated:
-            print(f"[截断] 标签「{tag}」达到 --limit {ns['limit']} 或日期游标无法前进："
-                  "只体检到这部分，簇内可能还有卡未扫到（调大 --limit 继续，"
-                  "本次结果不得当作全簇干净）", file=sys.stderr)
+            why = ("日期游标无法前进（同一天卡片超过单页上限 50）"
+                   if stop_reason == "stalled" else f"达到 --limit {ns['limit']}")
+            print(f"[截断] 标签「{tag}」{why}：只体检到这部分，"
+                  "簇内可能还有卡未扫到，本次结果不得当作全簇干净",
+                  file=sys.stderr)
+            if stop_reason == "limit" and oldest_date:
+                print(f"[续扫] python scripts/legacy_audit.py --tag \"{tag}\" "
+                      f"--end-date {oldest_date}（截止日含，边界日期可能重报；"
+                      "同日卡多时把 --limit 调到 50 以上）", file=sys.stderr)
 
     full = _fetch_all(client, ids)
     for mid in ids:
