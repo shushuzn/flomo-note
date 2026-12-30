@@ -181,6 +181,13 @@ def main(argv: list[str] | None = None, client=None) -> int:
     if not tag and not ids_raw:
         raise UsageError("至少给 --tag 或 --ids 之一")
 
+    end_date = ns["end_date"]
+    if end_date:
+        try:
+            date.fromisoformat(end_date)
+        except ValueError as exc:
+            raise UsageError("--end-date 须为 YYYY-MM-DD 日期") from exc
+
     if client is None:
         try:
             token, _src = load_token()
@@ -189,13 +196,6 @@ def main(argv: list[str] | None = None, client=None) -> int:
         except FlomoError as exc:
             print(f"[失败] 体检未能进行：{exc}", file=sys.stderr)
             return 1
-
-    end_date = ns["end_date"]
-    if end_date:
-        try:
-            date.fromisoformat(end_date)
-        except ValueError as exc:
-            raise UsageError("--end-date 须为 YYYY-MM-DD 日期") from exc
 
     ids = [s.strip() for s in ids_raw.split(",") if s.strip()]
     truncated = False
@@ -213,9 +213,13 @@ def main(argv: list[str] | None = None, client=None) -> int:
                   "簇内可能还有卡未扫到，本次结果不得当作全簇干净",
                   file=sys.stderr)
             if stop_reason == "limit" and oldest_date:
-                print(f"[续扫] python scripts/legacy_audit.py --tag \"{tag}\" "
-                      f"--end-date {oldest_date}（截止日含，边界日期可能重报；"
-                      "同日卡多时把 --limit 调到 50 以上）", file=sys.stderr)
+                if oldest_date == end_date:
+                    print(f"[提示] 截止日 {end_date} 内命中卡片已超过 --limit {ns['limit']}，"
+                          "日期游标无法继续前移；请调大 --limit 后重跑", file=sys.stderr)
+                else:
+                    print(f"[续扫] python scripts/legacy_audit.py --tag \"{tag}\" "
+                          f"--end-date {oldest_date}（截止日含，边界日期可能重报；"
+                          "同日卡多时把 --limit 调到 50 以上）", file=sys.stderr)
 
     full = _fetch_all(client, ids)
     for mid in ids:

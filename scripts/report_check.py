@@ -379,6 +379,36 @@ def main(argv=None) -> int:
                          "不一致即退出码 3（H30 的机械落点）")
     args = ap.parse_args(argv)
 
+    if args.out and not args.skeleton:
+        print("[报告校验] --out 只能与 --skeleton 同用", file=sys.stderr)
+        return 1
+    if args.skeleton:
+        conflicts = [
+            flag for flag, given in (
+                ("--report", args.report is not None),
+                ("--text", args.text is not None),
+                ("--preflight", args.preflight),
+                ("--emit", args.emit is not None),
+                ("--reply-file", args.reply_file is not None),
+            ) if given
+        ]
+        if conflicts:
+            print("[报告骨架] --skeleton 不能与 " + " / ".join(conflicts) + " 同用",
+                  file=sys.stderr)
+            return 1
+    else:
+        if args.report is not None and args.text is not None:
+            print("[报告校验] --report 与 --text 只能给一个", file=sys.stderr)
+            return 1
+        if args.preflight and args.emit is not None:
+            print("[报告预检] --emit 只能用于正式校验，不能与 --preflight 同用",
+                  file=sys.stderr)
+            return 1
+        if args.preflight and args.reply_file is not None:
+            print("[报告预检] --reply-file 只能用于正式校验，不能与 --preflight 同用",
+                  file=sys.stderr)
+            return 1
+
     if args.skeleton:
         if not args.url:
             print("[报告骨架] 缺 --url（从账本取本轮已建卡 id）", file=sys.stderr)
@@ -405,8 +435,12 @@ def main(argv=None) -> int:
         summary = f"[报告骨架] 新建 {len(ids) - len(updated_ids)} 张 / 更新 {len(updated_ids)} 张"
         if args.out:
             out_path = Path(args.out)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(skeleton, encoding="utf-8")
+            try:
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(skeleton, encoding="utf-8")
+            except OSError as exc:
+                print(f"[报告骨架] 写入失败：{args.out}（{exc}）", file=sys.stderr)
+                return 1
             print(f"{summary}，已写入 {args.out}")
             print("[下一步] 补全占位后预检："
                   f"python scripts/report_check.py --report {args.out} --preflight")
@@ -421,8 +455,15 @@ def main(argv=None) -> int:
     if not args.report and not args.text:
         print("[报告校验] 缺 --report 或 --text", file=sys.stderr)
         return 1
-    text = (Path(args.report).read_text(encoding="utf-8")
-            if args.report else args.text)
+    if args.report:
+        try:
+            text = Path(args.report).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            prefix = "[报告预检]" if args.preflight else "[报告校验]"
+            print(f"{prefix} 读不到报告文件：{args.report}（{exc}）", file=sys.stderr)
+            return 1
+    else:
+        text = args.text
 
     if args.preflight:
         errs, _p = preflight_report(text)
@@ -618,7 +659,12 @@ def main(argv=None) -> int:
     # 写成「概念是……」、省冒号、调换标签顺序）——校验过的文本与真正发出的文本
     # 就此变成两份东西，两边都「看起来对」。故把待发文本落成文件，与定稿逐字比。
     if args.reply_file:
-        _reply = Path(args.reply_file).read_text(encoding="utf-8")
+        try:
+            _reply = Path(args.reply_file).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"[报告校验] 读不到待发回复文件：{args.reply_file}（{exc}）",
+                  file=sys.stderr)
+            return 1
         _std = text.rstrip()
         if _reply.rstrip() != _std:
             print("[报告校验] 待发文本与定稿不一致（H30）：", file=sys.stderr)
@@ -640,8 +686,13 @@ def main(argv=None) -> int:
         # 都不会被上一轮校验看见。故校验通过后由脚本落一份「可原样发送」的定稿，
         # 末条回复照抄它，不再手写。
         out = Path(args.emit)
-        out.write_text(text.rstrip() + "\n", encoding="utf-8")
-        digest = hashlib.sha256(out.read_bytes()).hexdigest()[:12]
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text.rstrip() + "\n", encoding="utf-8")
+            digest = hashlib.sha256(out.read_bytes()).hexdigest()[:12]
+        except OSError as exc:
+            print(f"[报告校验] 写入定稿失败：{args.emit}（{exc}）", file=sys.stderr)
+            return 1
         print(f"[可原样发送] {out}（指纹 {digest}）——末条回复逐字复制，不改写")
 
     print(f"\n[报告校验] 全过：{len(detail_rows)} 条明细对账一致"

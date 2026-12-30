@@ -534,10 +534,19 @@ def test_backlog_invalid_skip_and_drop():
 
         buf2 = io.StringIO()
         with contextlib.redirect_stdout(buf2):
-            drop_code = FA.main(["--drop-backlog", "无来源,坏粘贴"])
-        check("--drop-backlog 移除无效条目",
-              drop_code == 0 and "已从跨轮清单移除 2 个" in buf2.getvalue()
-              and round_ledger.peek_backlog() == [], (drop_code, buf2.getvalue()))
+            partial_code = FA.main(["--drop-backlog", "无来源,不存在"])
+        remaining_names = [x["name"] for x in round_ledger.peek_backlog()]
+        check("--drop-backlog 部分命中返回 1 且只移除命中的条目",
+              partial_code == 1 and "已从跨轮清单移除 1 个" in buf2.getvalue()
+              and "不在清单" in buf2.getvalue()
+              and remaining_names == ["坏粘贴"], (partial_code, buf2.getvalue(), remaining_names))
+
+        buf2b = io.StringIO()
+        with contextlib.redirect_stdout(buf2b):
+            drop_code = FA.main(["--drop-backlog", "坏粘贴"])
+        check("--drop-backlog 全部命中返回 0",
+              drop_code == 0 and round_ledger.peek_backlog() == [],
+              (drop_code, buf2b.getvalue()))
 
         buf3 = io.StringIO()
         with contextlib.redirect_stdout(buf3):
@@ -552,9 +561,44 @@ def test_backlog_invalid_skip_and_drop():
         out2, err2 = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err2):
             all_bad = FA.main(["--resume-backlog"])
-        check("全部来源都无效时返回 1 并保留条目",
+        check("全部来源都无效时返回 1、保留条目并给出可复制清理命令",
               all_bad == 1 and "没有可用来源" in err2.getvalue()
+              and "--drop-backlog \"坏粘贴\"" in err2.getvalue()
               and len(round_ledger.peek_backlog()) == 1, (all_bad, err2.getvalue()))
+
+        # 素材落盘/开账成功前失败：不得提前累计尝试次数或改成处理中
+        round_ledger.clear_backlog()
+        short = Path(tmp) / "short.md"
+        short.write_text("短", encoding="utf-8")
+        round_ledger.add_backlog([{"name": "过短对象", "url": "paste://short",
+                                   "article": str(short)}])
+        out4, err4 = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out4), contextlib.redirect_stderr(err4):
+            short_code = FA.main(["--resume-backlog", "--out",
+                                  str(Path(tmp) / "short_out.txt"), "--min-chars", "5"])
+        item = round_ledger.peek_backlog()[0]
+        check("续作失败不累计尝试次数也不改为处理中",
+              short_code == 2 and item["attempts"] == 0 and item["state"] == "pending",
+              (short_code, item, err4.getvalue()))
+
+        # paste 来源检查收紧：空文件与目录都算无效来源
+        empty = Path(tmp) / "empty.md"
+        empty.write_text("", encoding="utf-8")
+        adir = Path(tmp) / "adir"
+        adir.mkdir()
+        round_ledger.clear_backlog()
+        round_ledger.add_backlog([{"name": "空粘贴", "url": "paste://empty",
+                                   "article": str(empty)}])
+        round_ledger.add_backlog([{"name": "目录来源", "url": "paste://dir",
+                                   "article": str(adir)}])
+        out5, err5 = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out5), contextlib.redirect_stderr(err5):
+            invalid_code = FA.main(["--resume-backlog"])
+        check("空文件与目录来源被跳过并汇总清理命令",
+              invalid_code == 1 and "为空" in err5.getvalue()
+              and "不是普通文件" in err5.getvalue()
+              and "--drop-backlog \"空粘贴,目录来源\"" in err5.getvalue(),
+              (invalid_code, err5.getvalue()))
 
         round_ledger.clear_backlog()
         out3 = io.StringIO()

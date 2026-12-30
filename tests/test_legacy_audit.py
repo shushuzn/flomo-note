@@ -154,17 +154,41 @@ def test_tag_pagination_and_truncation():
     print(("PASS" if ok6 else "FAIL") + "  同日满页无法前进时截断返回 2"
           + ("" if ok6 else f"  <- rc={rc5}, err={err5.getvalue()[:200]}"))
 
+    # 截止日内卡片超过 --limit：不能再给同一个 --end-date 让人原地打转
+    client6 = PagedClient(same)
+    out6, err6 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out6), contextlib.redirect_stderr(err6):
+        rc6 = legacy_audit.main(["--tag", "时政/人事", "--limit", "10",
+                                 "--end-date", day], client=client6)
+    ok8 = (rc6 == 2 and "[提示]" in err6.getvalue()
+           and "调大 --limit" in err6.getvalue()
+           and "[续扫]" not in err6.getvalue())
+    print(("PASS" if ok8 else "FAIL") + "  截止日内超限时不再给同日期续扫命令"
+          + ("" if ok8 else f"  <- rc={rc6}, err={err6.getvalue()[:260]}"))
+
+    # 截断且命中待修：退出码 1 优先于截断的 2，同时仍要说明扫描未完整
+    dirty = ("#时政/人事\n赵龙任福建省委书记\n\n要点：\n- 甲：乙\n")
+    cards_bad = [dict(c) for c in cards]
+    cards_bad[65]["content"] = dirty
+    client7 = PagedClient(cards_bad)
+    out7, err7 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out7), contextlib.redirect_stderr(err7):
+        rc7 = legacy_audit.main(["--tag", "时政/人事", "--limit", "50"], client=client7)
+    ok9 = (rc7 == 1 and "[截断]" in err7.getvalue()
+           and "待修 1 张" in out7.getvalue() and "扫描未完整" in out7.getvalue())
+    print(("PASS" if ok9 else "FAIL") + "  截断且有待修时退出 1 并标扫描未完整"
+          + ("" if ok9 else f"  <- rc={rc7}, out={out7.getvalue()[-160:]}, err={err7.getvalue()[:120]}"))
+
     try:
         legacy_audit.main(["--tag", "时政/人事",
-                          "--end-date", f"{base.year}/01/01"],
-                          client=PagedClient(cards))
+                          "--end-date", f"{base.year}/01/01"])
         bad_date = "未拦下"
     except UsageError as exc:
         bad_date = str(exc)
     ok7 = "--end-date" in bad_date and "YYYY-MM-DD" in bad_date
-    print(("PASS" if ok7 else "FAIL") + "  非法 --end-date 报用法错"
+    print(("PASS" if ok7 else "FAIL") + "  非法 --end-date 在连客户端前报用法错"
           + ("" if ok7 else f"  <- {bad_date}"))
-    return ok and ok2 and ok3 and ok4 and ok5 and ok6 and ok7
+    return ok and ok2 and ok3 and ok4 and ok5 and ok6 and ok7 and ok8 and ok9
 
 
 def run_case(name, content, want):

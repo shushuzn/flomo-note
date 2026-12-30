@@ -522,6 +522,62 @@ def _run_all() -> int:
     check("正式校验遇到未关账被拦", rc == 1 and "还没关账" in err9.getvalue(),
           err9.getvalue())
 
+    # 15. 参数互斥/依赖校验与文件读写失败兜底
+    def _capture(argv):
+        o, e = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
+            c = _rcpre.main(argv)
+        return c, o.getvalue(), e.getvalue()
+
+    _prepare(list(CARDS)[:2])
+    c, _o, e = _capture(["--report", str(good_file), "--text", good])
+    check("--report 与 --text 同给被拦",
+          c == 1 and "只能给一个" in e, (c, e))
+    c, _o, e = _capture(["--out", str(report_dir / "x.txt")])
+    check("--out 脱离 --skeleton 被拦",
+          c == 1 and "--skeleton" in e, (c, e))
+    c, _o, e = _capture(["--skeleton", "--url", URL, "--preflight"])
+    check("--skeleton 与 --preflight 同用被拦",
+          c == 1 and "--skeleton 不能与" in e and "--preflight" in e, (c, e))
+    c, _o, e = _capture(["--skeleton", "--url", URL, "--emit", str(report_dir / "e.txt")])
+    check("--skeleton 与 --emit 同用被拦",
+          c == 1 and "--skeleton 不能与" in e and "--emit" in e, (c, e))
+    c, _o, e = _capture(["--preflight", "--text", good, "--emit", str(report_dir / "e.txt")])
+    check("--preflight 与 --emit 同用被拦",
+          c == 1 and "--emit" in e and "--preflight" in e, (c, e))
+    c, _o, e = _capture(["--preflight", "--text", good,
+                         "--reply-file", str(report_dir / "reply.txt")])
+    check("--preflight 与 --reply-file 同用被拦",
+          c == 1 and "--reply-file" in e and "--preflight" in e, (c, e))
+
+    missing_report = report_dir / "missing.txt"
+    c, _o, e = _capture(["--report", str(missing_report)])
+    check("--report 文件不存在时给明确错误而非 traceback",
+          c == 1 and "读不到报告文件" in e and "Traceback" not in e, (c, e))
+    c, _o, e = _capture(["--preflight", "--report", str(report_dir)])
+    check("--report 指向目录时预检给明确错误",
+          c == 1 and "[报告预检] 读不到报告文件" in e, (c, e))
+    non_utf8 = report_dir / "gbk.txt"
+    non_utf8.write_bytes(b"\xff\xfe\x00")
+    c, _o, e = _capture(["--report", str(non_utf8)])
+    check("--report 非 UTF-8 文件时给明确错误",
+          c == 1 and "读不到报告文件" in e and "Traceback" not in e, (c, e))
+
+    blocker = report_dir / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    c, _o, e = _capture(["--skeleton", "--url", URL,
+                         "--out", str(blocker / "report.txt")])
+    check("--skeleton --out 写入失败时给明确错误",
+          c == 1 and "写入失败" in e and "Traceback" not in e, (c, e))
+    c, _o, e = _capture(["--text", good, "--url", URL,
+                         "--reply-file", str(report_dir / "missing_reply.txt")])
+    check("--reply-file 不存在时给明确错误",
+          c == 1 and "读不到待发回复文件" in e and "Traceback" not in e, (c, e))
+    c, _o, e = _capture(["--text", good, "--url", URL,
+                         "--emit", str(blocker / "final.txt")])
+    check("--emit 写入失败时给明确错误",
+          c == 1 and "写入定稿失败" in e and "Traceback" not in e, (c, e))
+
     print(f"\n{sum(RESULTS)}/{len(RESULTS)} 通过")
     return 0 if all(RESULTS) else 1
 

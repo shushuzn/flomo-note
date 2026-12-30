@@ -684,6 +684,9 @@ def ingest_paste(src: Path, ns: dict) -> int:
             print(f"[续作] 本轮继续待建对象：{ns['resume_name']}——"
                   f"关账时加 --done \"{done_arg}\"")
         _print_backlog_reminder()
+    resume_names_paste = ns.get("resume_names")
+    if resume_names_paste:
+        round_ledger.mark_backlog_attempt(list(resume_names_paste))
     print(f"[下一步] 读回全文：Read {out}（流程第 1 步纪律，未读回不得提炼）")
     if ns["echo"]:
         print("--- 正文 ---")
@@ -695,8 +698,17 @@ def _backlog_source_error(src: str, items: list[dict]) -> str:
     """检查待建组来源是否还能续作；可用返回空串，否则返回原因。"""
     if src.startswith("paste://"):
         article = next((it.get("article") for it in items if it.get("article")), "") or ""
-        if not article or not Path(article).exists():
-            return f"原粘贴正文不存在：{article or '（未记路径）'}"
+        if not article:
+            return "原粘贴正文不存在：（未记路径）"
+        path = Path(article)
+        if not path.is_file():
+            return f"原粘贴正文不存在或不是普通文件：{article}"
+        try:
+            with path.open("rb") as fh:
+                if not fh.read(1):
+                    return f"原粘贴正文为空：{article}"
+        except OSError as exc:
+            return f"原粘贴正文不可读：{article}（{exc}）"
         return ""
     if src.startswith(("http://", "https://")):
         return ""
@@ -717,7 +729,7 @@ def _drop_backlog(raw: str) -> int:
     remaining = round_ledger.peek_backlog()
     if remaining:
         print(round_ledger.backlog_block_message())
-    return 0 if removed else 1
+    return 0 if removed and not unknown else 1
 
 
 def looks_like_term(text: str) -> bool:
@@ -756,6 +768,7 @@ def main(argv: list[str] | None = None) -> int:
         return _drop_backlog(ns["drop_backlog"])
     resume_name = ""
     resume_done = ""
+    resume_names: list[str] = []
     if ns["resume_backlog"]:
         if pos or ns["from_file"]:
             raise UsageError("--resume-backlog 与位置参数 URL / --from-file 只能给一个")
@@ -764,10 +777,12 @@ def main(argv: list[str] | None = None) -> int:
             print("[待建] 跨轮待建清单为空，没有可续作的对象")
             return 0
         chosen: tuple[str, list[dict]] | None = None
+        bad_all_names: list[str] = []
         for src, items in groups:
             why = _backlog_source_error(src, items)
             if why:
                 bad_names = ",".join(it["name"] for it in items)
+                bad_all_names.extend(it["name"] for it in items)
                 print(f"[跳过] 待建对象「{'、'.join(it['name'] for it in items)}」{why}——"
                       f"保留在清单；不用时加 --drop-backlog \"{bad_names}\" 移出",
                       file=sys.stderr)
@@ -777,19 +792,24 @@ def main(argv: list[str] | None = None) -> int:
         if chosen is None:
             print("[失败] 跨轮待建清单里没有可用来源的待建对象：修复来源或先 --drop-backlog 移出无效条目",
                   file=sys.stderr)
+            if bad_all_names:
+                joined = ",".join(bad_all_names)
+                print(f"[清理] 可移出全部无效条目：python scripts/fetch_article.py "
+                      f"--drop-backlog \"{joined}\"", file=sys.stderr)
             return 1
         src, items = chosen
         names = [it["name"] for it in items]
         resume_name = "、".join(names)
         resume_done = ",".join(names)
+        resume_names = names
         print(f"[续作] 待建对象：{resume_name}（来源：{src or '未记'}）")
-        round_ledger.mark_backlog_attempt(names)
         if src.startswith("paste://"):
             article = next((it.get("article") for it in items if it.get("article")), "") or ""
             ns["from_file"] = article
             ns["slug"] = src[len("paste://"):] or ns["slug"]
             ns["resume_name"] = resume_name
             ns["resume_done"] = resume_done
+            ns["resume_names"] = names
         else:
             pos = [src]
     if ns["from_file"]:
@@ -930,6 +950,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[续作] 本轮继续待建对象：{resume_name}——"
                   f"关账时加 --done \"{resume_done or resume_name}\"")
         _print_backlog_reminder()
+    if resume_names:
+        round_ledger.mark_backlog_attempt(resume_names)
     print(f"[下一步] 读回全文：Read {out}（流程第 1 步纪律，未读回不得提炼）")
     if echo:
         print("--- 正文 ---")
