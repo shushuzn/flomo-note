@@ -29,6 +29,9 @@
 - `legacy_audit` 任职动作正则排除「主任 / 责任」等词中的「任」：此前所有带「主任」的职务卡都会被误判成事件名，补回归用例。
 
 ## [未发布]
+- `publish` 命令行新增 `--anchor-id`：透传给闸门 `sop_gate --anchor-id`（覆盖更新时默认沿用 `--update-id`，两者冲突直接拒绝且不跑闸门），不再报未知参数；`lost_points` 除逐句候选外同时保留新要点整条正文候选，多分号长要点追加事实不再被拆碎误报整条消失，真删改仍拦截。
+- `legacy_audit` 新增 `--auto-page`：配合 `--tag` 按 `--limit` 自动按日期游标续扫到穷尽，不再手工抄 `--end-date`；同日卡片超单页游标卡死时仍标 `[截断]` 退出 2。新增存量格式安全修复：`--fix-preview` 只读预览可机械修复项（补「要点：」引导行、拆分粘连要点、删除加粗/斜体/删除线/反引号/水平分隔线/裸状态行），`--fix-apply --confirm-fix` 才写云并逐张回读验收，修后新增或未减少 ERR 的改动整体回退，语义项不碰。
+- `flomo_client` 读工具遇 HTTP 429 自动退避 1 秒重试一次（仍失败才报 `RateLimited`）；写工具遇到 429 照旧不自动重发，避免重复写云。
 - `scan_truncated` 默认逐标签按日期游标翻页取尽（`--limit 0`，可显式设上限），复用共享的分页与精确标签过滤；达到 `--limit` 未取尽或同日游标无法前进时明说扫描不完整并退出码 2，`--json` 输出 `truncated`；`search_memos_paged` 支持 `limit=None` 不设条数上限。
 - `dedup --tag` 按卡片 `tags` 精确过滤（`memo_has_tag` 统一实现，`legacy_audit` 共用），非本标签的模糊命中被剔除、在抬头报过滤条数且不占 `--limit`。
 - `round_ledger` 同名重新登记待建对象时用非空的新来源/正文路径覆盖旧值，保留 `attempts` / `last_attempt` 并退回待处理。

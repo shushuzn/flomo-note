@@ -119,6 +119,8 @@ _OPTS = [
     CLI.Opt("--batch", "batch", default=""),
     CLI.Opt("--verify", "verify", default=""),
     CLI.Opt("--update-id", "update_id", default=""),
+    CLI.Opt("--anchor-id", "anchor_id", default="",
+            hint="给闸门查重 / 复盘用的锚点 memo id；覆盖更新默认取 --update-id"),
     CLI.Opt("--allow-rename", "allow_rename", "flag"),
     CLI.Opt("--allow-content-loss", "allow_content_loss", "flag"),
     CLI.Opt("--allow-near-concept", "allow_near_concept", default="",
@@ -509,6 +511,14 @@ def lost_points(before: str, after: str) -> list[str]:
     old_lines, new_lines = _norm_lines(before), _norm_lines(after)
     remain = set(new_lines)
     cands = [_compact(s) for s in _sentences(after)]
+    # 逐句候选按句末标点切开，旧要点若本身就是含多个分号的长句，会被拆成几段后
+    # 任何一段覆盖率都不够——给新要点整条正文再留一个候选，同一要点追加事实才算
+    # 「改写保留」而不是「整条消失」。
+    for ln in new_lines:
+        if _BULLET_RE.match(ln) and not _SRC_LINE_RE.match(ln):
+            pay = _compact(_point_payload(ln))
+            if pay:
+                cands.append(pay)
     out = []
     for ln in old_lines:
         if not _BULLET_RE.match(ln) or ln in remain or _SRC_LINE_RE.match(ln):
@@ -1598,6 +1608,7 @@ def main(argv: list[str] | None = None, exec_fn=None) -> int:
     verify = ns["verify"]
     # id 是人工抄来的，首尾空白一律不算内容：`--update-id " ABC"` 否则会带空格去查
     update_id = ns["update_id"].strip()
+    anchor_id = ns["anchor_id"].strip()
     allow_rename = ns["allow_rename"]
     allow_content_loss = ns["allow_content_loss"]
     allow_near = ns["allow_near_concept"]
@@ -1611,7 +1622,8 @@ def main(argv: list[str] | None = None, exec_fn=None) -> int:
         # 清单逐条指定草稿/留痕/覆盖对象；命令行上再给一份，读起来像「全批的默认值」，
         # 实际只会作用于第一条或被忽略——两种解释都错，故直接拒而不是挑一种。
         for flag, given in (("--draft", draft), ("--verify", verify),
-                            ("--update-id", update_id), ("--allow-rename", allow_rename),
+                            ("--update-id", update_id), ("--anchor-id", anchor_id),
+                            ("--allow-rename", allow_rename),
                             ("--allow-near-concept", allow_near),
                             ("--allow-attr-card", allow_attr)):
             if given:
@@ -1626,6 +1638,13 @@ def main(argv: list[str] | None = None, exec_fn=None) -> int:
         print("[失败] --allow-rename 只对 --update-id 有意义（建卡没有既有概念名可比）",
               file=sys.stderr)
         return 1
+    if anchor_id and update_id:
+        updated_ids = {x.strip() for x in update_id.split(",") if x.strip()}
+        if anchor_id not in updated_ids:
+            print("[失败] --anchor-id 与 --update-id 指向不一致："
+                  f"{anchor_id} 不在 {update_id} 里", file=sys.stderr)
+            return 1
+    gate_anchor = anchor_id or update_id
 
     draft_path = Path(draft)
     if not draft or not draft_path.exists():
@@ -1643,7 +1662,7 @@ def main(argv: list[str] | None = None, exec_fn=None) -> int:
         print(f"[失败] 草稿读不出来：{exc}", file=sys.stderr)
         return 1
 
-    code = precheck(run, draft, verify, skip_web, update_id=update_id,
+    code = precheck(run, draft, verify, skip_web, update_id=gate_anchor,
                     allow_near=allow_near, skip_reason=skip_reason,
                     allow_attr=allow_attr, reuse_gate=bool(ns["reuse_gate"]))
     if code:

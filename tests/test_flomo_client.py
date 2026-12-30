@@ -877,7 +877,9 @@ def run_rate_limit_cases():
             )
 
         real_request = FC.net_util.request
+        real_sleep = FC.time.sleep
         FC.net_util.request = fake_request
+        FC.time.sleep = lambda s: None
         try:
             FC.wait_turn()
             client = FC.FlomoClient("t")
@@ -888,10 +890,11 @@ def run_rate_limit_cases():
                 err = exc
         finally:
             FC.net_util.request = real_request
+            FC.time.sleep = real_sleep
         check("429 落成 RateLimited 并保留状态码", err is not None and err.status == 429,
               getattr(err, "status", None))
-        check("429 的提示写明与卡片内容无关、不许重发",
-              bool(err) and "无关" in str(err) and "重发" in str(err), str(err)[:80])
+        check("429 的提示写明与卡片内容无关、不自动重发",
+              bool(err) and "无关" in str(err) and "不自动重发" in str(err), str(err)[:100])
     finally:
         for key, val in (("FLOMO_RATE_DIR", old_dir), ("FLOMO_MAX_RPS", old_rps)):
             if val is None:
@@ -950,6 +953,61 @@ def run_read_retry_cases():
         RESULTS.append(("4xx 不重发", raised and e3.calls == 1))
     finally:
         FC.time.sleep = saved
+
+
+def run_read_429_retry_cases():
+    """读请求遇 429 退避 1 秒重试一次；写请求遇到 429 绝不自动重发。"""
+    class Boom:
+        def __init__(self, fails=0, status=429):
+            self.fails = fails
+            self.status = status
+            self.calls = 0
+
+        def post(self, payload, idempotent=True):
+            self.calls += 1
+            if self.calls <= self.fails:
+                raise FC.RateLimited(f"HTTP {self.status}", status=self.status, body="limit")
+            return {"ok": True}
+
+    saved_sleep = FC.time.sleep
+    sleeps = []
+    FC.time.sleep = lambda s: sleeps.append(s)
+    saved_acq, saved_rel = FC.acquire_write_slot, FC.release_write_slot
+    FC.acquire_write_slot = lambda name: "slot"
+    FC.release_write_slot = lambda slot: None
+    try:
+        c = object.__new__(FC.FlomoClient)
+        engine = Boom(1)
+        c._post = engine.post
+        res = FC.FlomoClient.tool(c, "memo_batch_get", {"ids": ["x"]})
+        RESULTS.append(("读·429 退避 1 秒后成功",
+                        res == {"ok": True} and engine.calls == 2 and sleeps == [1.0]))
+
+        c2 = object.__new__(FC.FlomoClient)
+        e2 = Boom(5)
+        c2._post = e2.post
+        raised = False
+        try:
+            FC.FlomoClient.tool(c2, "memo_search", {"keywords": "a"})
+        except FC.RateLimited:
+            raised = True
+        RESULTS.append(("读·429 只重试一次",
+                        raised and e2.calls == 2 and sleeps.count(1.0) == 2))
+
+        c3 = object.__new__(FC.FlomoClient)
+        e3 = Boom(5)
+        c3._post = e3.post
+        raised = False
+        try:
+            FC.FlomoClient.tool(c3, "memo_create", {"content": "a"})
+        except FC.RateLimited:
+            raised = True
+        RESULTS.append(("写·429 不自动重发",
+                        raised and e3.calls == 1 and sleeps.count(1.0) == 2))
+    finally:
+        FC.time.sleep = saved_sleep
+        FC.acquire_write_slot = saved_acq
+        FC.release_write_slot = saved_rel
 
 
 def run_init_retry_cases():
@@ -1214,6 +1272,7 @@ if __name__ == "__main__":
     run_refusal_cases()
     run_rate_limit_cases()
     run_read_retry_cases()
+    run_read_429_retry_cases()
     run_init_retry_cases()
     run_session_reuse_cases()
     run_cache_invalidation_cases()

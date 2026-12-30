@@ -8,7 +8,10 @@
 用法:
   python scripts/legacy_audit.py --tag "时政/人事"
   python scripts/legacy_audit.py --tag "时政/人事" --end-date <YYYY-MM-DD> --limit 80
+  python scripts/legacy_audit.py --tag "时政/人事" --auto-page
   python scripts/legacy_audit.py --ids "id1,id2"
+  python scripts/legacy_audit.py --tag "时政/人事" --fix-preview
+  python scripts/legacy_audit.py --tag "时政/人事" --fix-apply --confirm-fix
 
 判据不在这里新写：格式与内容项直接跑 validate_memo.check；干部题另判
 「概念名是人名」与「概念名带任职动作」，后者是事件名，不是对象名。
@@ -17,6 +20,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import difflib
 import re
 import sys
 from datetime import date
@@ -35,6 +40,7 @@ from flomo_client import (  # noqa: E402
     _result_memos,
     load_token,
     search_memos_paged,
+    tool_data_or_none,
 )
 from memo_util import (  # noqa: E402
     has_tag_token,
@@ -51,6 +57,14 @@ _OPTS = [
         hint="只扫该日期（含）之前的卡；截断后用输出给的 --end-date 分段续扫"),
     Opt("--current", "current_raw", default="",
         hint="本轮卡 id（逗号分隔）；默认取最近一次建卡关账的 id"),
+    Opt("--auto-page", "auto_page", "flag",
+        hint="配合 --tag：按 --limit 自动按日期游标续扫到穷尽，不再手工抄 --end-date"),
+    Opt("--fix-preview", "fix_preview", "flag",
+        hint="只读预览存量格式的安全机械修复清单（不写云）"),
+    Opt("--fix-apply", "fix_apply", "flag",
+        hint="执行 --fix-preview 列出的机械修复（须同时给 --confirm-fix）"),
+    Opt("--confirm-fix", "confirm_fix", "flag",
+        hint="确认批量写云执行存量格式修复"),
 ]
 
 # 任职动作词：概念名写成「某人任某职」「某职由某接任」，描述的是那一次人事动作，
@@ -122,6 +136,156 @@ def audit_one(content: str) -> list[str]:
     return reasons
 
 
+_STATE_LABEL_RE = re.compile(
+    r"(?:[-*~\u2022]\s*)?(?:\d{1,2}[.、)]\s*)?"
+    r"(?:当前|进展|最新|追踪|更新|既往)?状态"
+)
+
+
+def _reason_key(reason: str) -> str:
+    """比较修复前后是否新增问题类别：行号会因删行/插行漂移，比较时抹掉。"""
+    return re.sub(r"第\s*\d+\s*行", "第N行", reason or "")
+
+
+def _split_glued_bullet(line: str) -> tuple[list[str], int]:
+    """把验证器判为粘连的要点拆成多行；返回 (新行列表, 拆出的要点数)。"""
+    s = line.strip()
+    if not s:
+        return [line], 0
+    positions = []
+    for m in validate_memo._GLUE_BULLET.finditer(s):
+        pos = m.start() + 1
+        if pos > 0 and pos < len(s):
+            positions.append(pos)
+    if not positions:
+        return [line], 0
+    parts = []
+    start = 0
+    for pos in positions:
+        parts.append(s[start:pos].rstrip())
+        start = pos
+    parts.append(s[start:].strip())
+    parts = [x for x in parts if x]
+    return parts, len(parts) - 1
+
+
+def safe_fix(content: str) -> tuple[str, list[str]]:
+    """只做机械格式修复，返回 (修复后的正文, 变更说明)；无可安全修复时返回原文。
+
+    只处理能由验证器逐条复验的硬伤：缺「要点：」引导行、粘连要点、加粗 / 斜体 /
+    删除线 / 反引号、水平分隔线、裸状态行。任何会新增或未减少验证器 ERR 的改动都
+    整体回退——本函数不改写事实、不做语义删改，也不处理需要人判断的事件名 / 人名题。
+    """
+    text = _plain(content)
+    before = audit_one(text)
+    if not before:
+        return text, []
+    changes: list[str] = []
+    raw_lines = text.split("\n")
+    lines: list[str] = []
+    removed_rules = removed_status = 0
+    for ln in raw_lines:
+        s = ln.strip()
+        if s and validate_memo._RULE_RE.match(s):
+            removed_rules += 1
+            continue
+        if s:
+            m = validate_memo.META_STATUS_LINE_RE.match(s)
+            if m:
+                label = m.group(0).strip().rstrip("：:").strip()
+                if _STATE_LABEL_RE.fullmatch(label):
+                    removed_status += 1
+                    continue
+        lines.append(ln)
+    if removed_rules:
+        changes.append(f"删除水平分隔线 {removed_rules} 行")
+    if removed_status:
+        changes.append(f"删除裸状态行 {removed_status} 行")
+
+    backticks = sum(ln.count("`") for ln in lines)
+    if backticks:
+        lines = [ln.replace("`", "") for ln in lines]
+        changes.append(f"删除反引号 {backticks} 个")
+
+    bold = italic = deletion = 0
+    new_lines: list[str] = []
+    for idx, ln in enumerate(lines):
+        if idx == 0:
+            new_lines.append(ln)
+            continue
+        s = ln
+        s, n = validate_memo._BOLD_ITALIC_RE.subn(lambda m: m.group(0)[3:-3], s)
+        bold += n
+        s, n = validate_memo._BOLD_RE.subn(lambda m: m.group(0)[2:-2], s)
+        bold += n
+        s, n = validate_memo._DELETION_RE.subn(lambda m: m.group(0)[2:-2], s)
+        deletion += n
+        s, n = validate_memo._ITALIC_RE.subn(lambda m: m.group(1), s)
+        italic += n
+        s, n = validate_memo._ITALIC_ASCII_RE.subn(lambda m: m.group(1), s)
+        italic += n
+        new_lines.append(s)
+    lines = new_lines
+    if bold:
+        changes.append(f"删除加粗/粗斜体标记 {bold} 处")
+    if italic:
+        changes.append(f"删除斜体标记 {italic} 处")
+    if deletion:
+        changes.append(f"删除删除线标记 {deletion} 处")
+
+    split_lines: list[str] = []
+    glued = 0
+    for ln in lines:
+        pieces, n = _split_glued_bullet(ln)
+        split_lines.extend(pieces)
+        glued += n
+    lines = split_lines
+    if glued:
+        changes.append(f"拆分粘连要点 {glued} 处")
+
+    filled = [i for i, ln in enumerate(lines) if ln.strip()]
+    if len(filled) >= 3:
+        concept_at = filled[1]
+        has_heading = any(validate_memo._HEADING_RE.match(ln)
+                          for ln in lines[concept_at + 1:])
+        bullet_at = next((i for i in range(concept_at + 1, len(lines))
+                          if lines[i].lstrip().startswith("- ")), None)
+        if not has_heading and bullet_at is not None:
+            insert = ["要点："]
+            if bullet_at > 0 and lines[bullet_at - 1].strip():
+                insert.insert(0, "")
+            lines[bullet_at:bullet_at] = insert
+            changes.append("补「要点：」引导行")
+
+    fixed = "\n".join(lines)
+    fixed = re.sub(r"\n{3,}", "\n\n", fixed).strip("\n")
+    if not changes or fixed == text:
+        return text, []
+    after = audit_one(fixed)
+    before_keys = {_reason_key(r) for r in before}
+    new_kinds = [r for r in after if _reason_key(r) not in before_keys]
+    if new_kinds or len(after) >= len(before):
+        return text, []
+    return fixed, changes
+
+
+def _apply_fix(client: FlomoClient, memo_id: str, fixed: str) -> tuple[bool, str]:
+    """写入一张已通过 safe_fix 的卡，并立即回读逐字验收；写请求只发一次。"""
+    result = client.tool("memo_update", {"id": memo_id, "content": fixed})
+    got_id = str((tool_data_or_none(result) or {}).get("id") or "")
+    if got_id != memo_id:
+        return False, "写响应未确认 id"
+    got = _fetch_all(client, [memo_id])
+    if memo_id not in got:
+        return False, "回读取不到全文"
+    if _plain(got[memo_id]) != fixed:
+        return False, "回读正文与修复稿不一致"
+    with contextlib.suppress(Exception):
+        import sop_gate
+        sop_gate.invalidate_read_caches()
+    return True, ""
+
+
 GROUP_ORDER = ("本轮卡", "存量事件名", "存量人名", "存量格式")
 
 
@@ -167,6 +331,29 @@ def _collect_tag_ids(client: FlomoClient, tag: str, limit: int,
     return ids, page.stop_reason, page.oldest_date
 
 
+def _collect_tag_auto(client: FlomoClient, tag: str, limit: int,
+                      end_date: str = "") -> tuple[list[str], bool, int, str, str]:
+    """`--auto-page`：反复按日期游标取下一页，去重累计到扫完或游标卡死。"""
+    ids: list[str] = []
+    seen: set[str] = set()
+    cursor = end_date
+    pages = 0
+    while True:
+        batch, stop_reason, oldest = _collect_tag_ids(client, tag, limit, cursor)
+        pages += 1
+        added = 0
+        for mid in batch:
+            if mid not in seen:
+                seen.add(mid)
+                ids.append(mid)
+                added += 1
+        if stop_reason == "exhausted":
+            return ids, False, pages, stop_reason, oldest
+        if stop_reason == "stalled" or not oldest or oldest == cursor or added == 0:
+            return ids, True, pages, stop_reason, oldest
+        cursor = oldest
+
+
 def main(argv: list[str] | None = None, client=None) -> int:
     force_utf8()
     args = list(sys.argv[1:] if argv is None else argv)
@@ -178,6 +365,12 @@ def main(argv: list[str] | None = None, client=None) -> int:
     ids_raw = ns["ids_raw"]
     if not tag and not ids_raw:
         raise UsageError("至少给 --tag 或 --ids 之一")
+    if ns["auto_page"] and not tag:
+        raise UsageError("--auto-page 只能配合 --tag 使用")
+    if ns["confirm_fix"] and not ns["fix_apply"]:
+        raise UsageError("--confirm-fix 只能配合 --fix-apply 使用")
+    if ns["fix_apply"] and not ns["confirm_fix"]:
+        raise UsageError("--fix-apply 会写云，必须同时给 --confirm-fix（先跑 --fix-preview 核对清单）")
 
     end_date = ns["end_date"]
     if end_date:
@@ -198,26 +391,45 @@ def main(argv: list[str] | None = None, client=None) -> int:
     ids = [s.strip() for s in ids_raw.split(",") if s.strip()]
     truncated = False
     if tag:
-        tag_ids, stop_reason, oldest_date = _collect_tag_ids(
-            client, tag, ns["limit"], end_date)
-        for mid in tag_ids:
-            if mid not in ids:
-                ids.append(mid)
-        truncated = stop_reason != "exhausted"
-        if truncated:
-            why = ("日期游标无法前进（同一天卡片超过单页上限 50）"
-                   if stop_reason == "stalled" else f"达到 --limit {ns['limit']}")
-            print(f"[截断] 标签「{tag}」{why}：只体检到这部分，"
-                  "簇内可能还有卡未扫到，本次结果不得当作全簇干净",
-                  file=sys.stderr)
-            if stop_reason == "limit" and oldest_date:
-                if oldest_date == end_date:
-                    print(f"[提示] 截止日 {end_date} 内命中卡片已超过 --limit {ns['limit']}，"
-                          "日期游标无法继续前移；请调大 --limit 后重跑", file=sys.stderr)
-                else:
-                    print(f"[续扫] python scripts/legacy_audit.py --tag \"{tag}\" "
-                          f"--end-date {oldest_date}（截止日含，边界日期可能重报；"
-                          "同日卡多时把 --limit 调到 50 以上）", file=sys.stderr)
+        if ns["auto_page"]:
+            tag_ids, truncated, auto_pages, stop_reason, oldest_date = _collect_tag_auto(
+                client, tag, ns["limit"], end_date)
+            for mid in tag_ids:
+                if mid not in ids:
+                    ids.append(mid)
+            print(f"[自动续扫] {auto_pages} 页，取到 {len(tag_ids)} 张"
+                  + ("（未扫完）" if truncated else ""), file=sys.stderr)
+            if truncated:
+                why = ("日期游标无法前进（同一天卡片超过单页上限 50）"
+                       if stop_reason == "stalled" else f"达到 --limit {ns['limit']}")
+                print(f"[截断] 标签「{tag}」{why}：自动续扫已停，"
+                      "簇内可能还有卡未扫到，本次结果不得当作全簇干净",
+                      file=sys.stderr)
+                if stop_reason == "limit" and oldest_date:
+                    print(f"[提示] 自动续扫停在第 {auto_pages} 页，截止日 {oldest_date} 内"
+                          f"命中卡片超过 --limit {ns['limit']}；请调大 --limit 后重跑 --auto-page",
+                          file=sys.stderr)
+        else:
+            tag_ids, stop_reason, oldest_date = _collect_tag_ids(
+                client, tag, ns["limit"], end_date)
+            for mid in tag_ids:
+                if mid not in ids:
+                    ids.append(mid)
+            truncated = stop_reason != "exhausted"
+            if truncated:
+                why = ("日期游标无法前进（同一天卡片超过单页上限 50）"
+                       if stop_reason == "stalled" else f"达到 --limit {ns['limit']}")
+                print(f"[截断] 标签「{tag}」{why}：只体检到这部分，"
+                      "簇内可能还有卡未扫到，本次结果不得当作全簇干净",
+                      file=sys.stderr)
+                if stop_reason == "limit" and oldest_date:
+                    if oldest_date == end_date:
+                        print(f"[提示] 截止日 {end_date} 内命中卡片已超过 --limit {ns['limit']}，"
+                              "日期游标无法继续前移；请调大 --limit 后重跑", file=sys.stderr)
+                    else:
+                        print(f"[续扫] python scripts/legacy_audit.py --tag \"{tag}\" "
+                              f"--end-date {oldest_date}（截止日含，边界日期可能重报；"
+                              "同日卡多时把 --limit 调到 50 以上）", file=sys.stderr)
 
     full = _fetch_all(client, ids)
     for mid in ids:
@@ -226,6 +438,43 @@ def main(argv: list[str] | None = None, client=None) -> int:
     current_ids = [x.strip() for x in ns["current_raw"].split(",") if x.strip()]
     if not current_ids:
         current_ids = round_ledger.latest_published_ids()
+
+    fix_rows: list[tuple[str, str, str, str, list[str]]] = []
+    if ns["fix_preview"] or ns["fix_apply"]:
+        for mid in ids:
+            if mid not in full:
+                continue
+            fixed, changes = safe_fix(full[mid])
+            if changes:
+                fix_rows.append((mid, _concept(full[mid]), full[mid], fixed, changes))
+        print(f"[修复预览] 可机械修复 {len(fix_rows)} 张")
+        for mid, concept, before, fixed, changes in fix_rows:
+            print(f"[可修] {mid} | {concept}")
+            for change in changes:
+                print(f"   - {change}")
+            diff = list(difflib.unified_diff(
+                before.splitlines(), fixed.splitlines(),
+                fromfile="改前", tofile="修复后", lineterm="", n=0))
+            for line in diff[2:22]:
+                print(f"      {line}")
+            if len(diff) > 22:
+                print(f"      …另有 {len(diff) - 22} 行差异")
+        if not fix_rows:
+            print("   （没有符合安全规则的机械修复项）")
+
+    apply_failed = 0
+    if ns["fix_apply"]:
+        for mid, concept, _before, fixed, _changes in fix_rows:
+            ok, why = _apply_fix(client, mid, fixed)
+            if ok:
+                full[mid] = fixed
+                print(f"[已修复] {mid} | {concept}")
+            else:
+                apply_failed += 1
+                print(f"[失败] {mid} 修复未通过：{why}", file=sys.stderr)
+        print(f"[修复汇总] 成功 {len(fix_rows) - apply_failed} 张，"
+              f"失败 {apply_failed} 张")
+
     groups = classify_findings(ids, full, current_ids)
     bad = sum(len(v) for v in groups.values())
     if bad:
@@ -244,10 +493,9 @@ def main(argv: list[str] | None = None, client=None) -> int:
           + ("（" + " / ".join(f"{k} {len(groups[k])}" for k in GROUP_ORDER if groups[k]) + "）"
              if bad else "")
           + ("；扫描未完整" if truncated else ""))
-    if bad:
+    if apply_failed or bad:
         return 1
     return 2 if truncated else 0
-
 
 if __name__ == "__main__":
     sys.exit(cli_entry(main, errors=(FlomoError,), prefix="[失败] 体检未能进行：", usage_code=1))

@@ -184,9 +184,9 @@ class RateLimited(ServerRefusal):
     """服务端限流拒绝（HTTP 429）：本机在同一秒里发出的请求超过了每秒 5 次的上限。
 
     **单列一类是为了不让它被当成「卡片有问题」**：429 与内容、关键词、通道都无关，
-    只与并发有关——重发、换关键词、换通道全都无效，等一秒再发就会过。
-    出现它只有两种可能：①本地仍有两个进程/会话在同时打同一个 token；
-    ②别的客户端（网页端、别的会话）也在用这个 token。先查清楚哪一个，再单独重跑。
+    只与并发有关——换关键词、换通道无效，等一秒再发通常就会过。只读查询由
+    `FlomoClient.tool` 自动退避 1 秒重试一次；写请求不自动重发（写请求可能已生效）。
+    仍然被拒时先查是否有第二个进程或会话共用同一个 token，再单独重跑。
     客户端已按 `RATE_SAFE_PER_SECOND` 次/秒节流（见 `wait_turn`），正常单进程链路不该撞上它。
     """
 
@@ -449,8 +449,8 @@ class FlomoClient:
                 raise RateLimited(
                     f"服务端限流（HTTP 429）{'，被拒的是 ' + tool if tool else ''}——"
                     f"同一 token 每秒最多 5 次请求，本机这一秒里发出的超过了上限。"
-                    f"这与卡片内容、关键词、通道都无关，重发和换词都不会改变结果；"
-                    f"先确认没有第二个进程或会话在同时打同一个 token，"
+                    f"这与卡片内容、关键词、通道都无关；只读查询最多自动退避 1 秒重试一次，"
+                    f"写请求不自动重发；仍失败时先确认没有第二个进程或会话在同时打同一个 token，"
                     f"再等一秒单独重跑。服务端原文：{body_txt[:200] or '（空响应体）'}",
                     status=429, body=body_txt,
                 ) from None
@@ -571,11 +571,19 @@ class FlomoClient:
         # 与卡片内容、关键词无关：实测同一 token 连发 6 次读，会有 2 次撞上 503，
         # 而闸门一轮要连打十几次读，于是整轮卡在「取命中全文」这一步。读没有副作用，
         # 故对 5xx 退避重发（最多三次，间隔 1.5 秒、3 秒），把抖动挡在调用层。
+        rate_retry_used = False
         for attempt in range(3):
             try:
                 return self._post(payload, idempotent=True)
             except ServerRefusal as exc:
-                if getattr(exc, "status", 0) not in (500, 502, 503, 504) or attempt == 2:
+                status = getattr(exc, "status", 0)
+                if status == 429 and not rate_retry_used:
+                    # 只读查询幂等：429 是本地这一秒打太密，退避 1 秒后重试一次；
+                    # 写请求不走这条分支，绝不自动重发。
+                    rate_retry_used = True
+                    time.sleep(1.0)
+                    continue
+                if status not in (500, 502, 503, 504) or attempt == 2:
                     raise
                 time.sleep(1.5 * (attempt + 1))
         raise FlomoError("读请求三次均被服务端 5xx 拒绝")

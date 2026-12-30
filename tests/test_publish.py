@@ -256,6 +256,28 @@ def test_dry_run():
         check("dry-run：退出码 0 且标记 dry_run", code == 0 and "dry_run=1" in out, out)
 
 
+def test_anchor_id_passthrough():
+    """publish 接受并透传 --anchor-id 给闸门，不再报未知参数；冲突锚点直接拒绝。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        PB.PAYLOAD = Path(tmp) / "payload.json"
+        draft, verify = with_draft(tmp)
+        exec_fn, calls = make_exec()
+        code, _out, err = run(
+            ["--draft", str(draft), "--verify", str(verify),
+             "--anchor-id", "ANCHOR1", "--dry-run"], exec_fn)
+        gate_calls = [c for c in calls if Path(c[1]).name == "sop_gate.py"]
+        ok1 = (code == 0 and bool(gate_calls) and "--anchor-id" in gate_calls[0]
+               and gate_calls[0][gate_calls[0].index("--anchor-id") + 1] == "ANCHOR1")
+        check("锚点参数：--anchor-id 透传给闸门", ok1, err[-200:])
+
+        exec2, calls2 = make_exec()
+        code2, _out2, err2 = run(
+            ["--draft", str(draft), "--verify", str(verify),
+             "--update-id", "ABC", "--anchor-id", "XYZ", "--dry-run"], exec2)
+        check("锚点参数：与 --update-id 冲突时拒绝且不跑闸门",
+              code2 == 1 and "不一致" in err2 and calls2 == [], err2[-200:])
+
+
 def test_missing_draft():
     exec_fn, calls = make_exec()
     code, _out, _err = run(["--draft", "不存在的草稿.txt"], exec_fn)
@@ -826,6 +848,19 @@ def test_lost_points():
     check("要点：扩写合并保留旧内容不误报",
           PB.lost_points(old_expand, new_expand) == [],
           PB.lost_points(old_expand, new_expand))
+    # 含多个分号的旧要点追加一条事实：逐句候选会按「；」把旧句切碎，单段覆盖率
+    # 不够；新要点整条正文作为候选后，旧内容仍是其子串，不应逼人加 --allow-content-loss。
+    old_multi = ("- 学术背景：1999 年进入大学；2003 年获硕士学位；2008 年加入实验室；"
+                 "2015 年起负责系统研究")
+    new_multi = old_multi + "；Google Scholar 引用超 21000 次"
+    check("要点：多分号长要点追加事实不误报",
+          PB.lost_points(old_multi, new_multi) == [],
+          PB.lost_points(old_multi, new_multi))
+    # 改写了主体、只留标签不算保留：真删改仍需拦截。
+    old_gone = "- 核心结论：市场今年恢复增长，需求来自企业采购。"
+    check("要点：改写掉主体仍报丢失",
+          len(PB.lost_points(old_gone, "- 核心结论：居民消费疲软，企业采购收缩。")) == 1,
+          PB.lost_points(old_gone, "- 核心结论：居民消费疲软，企业采购收缩。"))
 
 
 def test_misaligned_deletions():
@@ -1471,7 +1506,8 @@ if __name__ == "__main__":
     for fn in (test_success_chain, test_gate_blocks, test_validate_blocks,
                test_create_failure_no_retry, test_idempotent_reuse,
                test_reuse_gate_skips_gate,
-               test_verify_card_failure, test_dry_run, test_missing_draft,
+               test_verify_card_failure, test_dry_run, test_anchor_id_passthrough,
+               test_missing_draft,
                test_option_syntax,
                test_update_success, test_update_rename_blocked,
                test_update_rename_allowed, test_update_target_missing,

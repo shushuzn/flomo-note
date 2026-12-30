@@ -191,6 +191,180 @@ def test_tag_pagination_and_truncation():
     return ok and ok2 and ok3 and ok4 and ok5 and ok6 and ok7 and ok8 and ok9
 
 
+def test_safe_fix_cases():
+    """机械格式修复：只修安全格式项，不改语义，也不掩盖事件名等人工项。"""
+    missing = ("#AI/测试\n某对象\n\n结论句。\n"
+               "- 要点一：足够长的内容\n- 要点二：另一条足够长的内容\n")
+    fixed, changes = legacy_audit.safe_fix(missing)
+    ok1 = ("补「要点：」" in " ".join(changes)
+           and legacy_audit.audit_one(fixed) == [] and "要点：" in fixed)
+
+    glued = ("#AI/测试\n某对象\n\n要点：\n"
+             "- 甲：这是第一条足够长的要点内容- 乙：这是第二条足够长的要点内容\n")
+    fixed2, changes2 = legacy_audit.safe_fix(glued)
+    ok2 = ("拆分粘连要点" in " ".join(changes2) and legacy_audit.audit_one(fixed2) == []
+           and "\n- 乙：" in fixed2)
+
+    markup = ("#AI/测试\n某对象\n\n要点：\n"
+              "- **甲**：含`代码`和~~删~~与*斜体*的足够长内容\n* * *\n")
+    fixed3, _changes3 = legacy_audit.safe_fix(markup)
+    ok3 = (legacy_audit.audit_one(fixed3) == [] and "* * *" not in fixed3
+           and "**" not in fixed3 and "`" not in fixed3 and "~~" not in fixed3)
+
+    status = ("#AI/测试\n某对象\n\n要点：\n"
+              "- 甲：这是第一条足够长的要点内容\n状态：待核验\n")
+    fixed4, changes4 = legacy_audit.safe_fix(status)
+    ok4 = ("删除裸状态行" in " ".join(changes4) and "状态：待核验" not in fixed4
+           and legacy_audit.audit_one(fixed4) == [])
+
+    # 语义项（事件名）不归机械修复；混合卡只删标记，仍保留事件名待人工处理。
+    semantic = "#时政/人事\n赵龙任福建省委书记\n\n要点：\n- 甲：乙\n"
+    fixed5, changes5 = legacy_audit.safe_fix(semantic)
+    ok5 = fixed5 == semantic and changes5 == []
+
+    mixed = "#时政/人事\n赵龙任福建省委书记\n\n要点：\n- **甲**：足够长的内容\n"
+    fixed6, changes6 = legacy_audit.safe_fix(mixed)
+    after6 = legacy_audit.audit_one(fixed6)
+    ok6 = ("**" not in fixed6 and any("事件名:" in r for r in after6)
+           and bool(changes6))
+    for name, ok in (("补要点引导行", ok1), ("拆粘连要点", ok2),
+                     ("删加粗反引号斜体分隔线", ok3), ("删裸状态行", ok4),
+                     ("语义问题不碰", ok5), ("混合卡不掩盖事件名", ok6)):
+        print(("PASS" if ok else "FAIL") + f"  safe_fix·{name}")
+    return all((ok1, ok2, ok3, ok4, ok5, ok6))
+
+
+def test_auto_page_cases():
+    """--auto-page：按日期游标自动续扫，不再手工反复抄 --end-date。"""
+    clean = ("#时政/人事\n福建省委书记\n\n福建省委书记是主要负责人。\n\n"
+             "要点：\n- 历任人员：甲（2021 年任，在任）\n")
+    base = datetime(2026, 1, 1)
+    cards = [{
+        "id": f"A{i:03d}",
+        "content": clean,
+        "tags": ["时政/人事"],
+        "created_at": (base + timedelta(days=i)).strftime("%Y-%m-%d") + " 10:00:00",
+    } for i in range(72)]
+
+    class AutoClient:
+        def __init__(self, rows):
+            self.rows = rows
+            self.search = 0
+
+        def tool(self, name, args=None):
+            args = dict(args or {})
+            if name == "memo_batch_get":
+                want = set(args.get("ids") or [])
+                return {"structuredContent": {"memos": [m for m in self.rows if m["id"] in want]}}
+            assert name == "memo_search", name
+            self.search += 1
+            end = args.get("end_date") or "9999-12-31"
+            rows = [m for m in self.rows if m["created_at"][:10] <= end]
+            rows.sort(key=lambda m: m["created_at"], reverse=True)
+            return {"structuredContent": {"memos": rows[:args.get("limit", 10)]}}
+
+    client = AutoClient(cards)
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = legacy_audit.main(["--tag", "时政/人事", "--limit", "20",
+                                "--auto-page"], client=client)
+    ok1 = (rc == 0 and "体检 72 张" in out.getvalue()
+           and "[自动续扫]" in err.getvalue() and client.search >= 4)
+    print(("PASS" if ok1 else "FAIL") + "  --auto-page 自动续扫到大标签扫完"
+          + ("" if ok1 else f"  <- rc={rc}, search={client.search}, out={out.getvalue()[-200:]}, err={err.getvalue()[:200]}"))
+
+    # 同日卡片超过单页 50：自动续扫也不能冒充扫完，必须标截断退出 2。
+    day = base.strftime("%Y-%m-%d")
+    same = [{"id": f"S{i:03d}", "content": clean, "tags": ["时政/人事"],
+             "created_at": day + " 10:00:00"} for i in range(60)]
+    client2 = AutoClient(same)
+    out2, err2 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err2):
+        rc2 = legacy_audit.main(["--tag", "时政/人事", "--limit", "80",
+                                 "--auto-page"], client=client2)
+    ok2 = rc2 == 2 and "[截断]" in err2.getvalue() and "未扫完" in err2.getvalue()
+    print(("PASS" if ok2 else "FAIL") + "  --auto-page 同日超限仍标截断"
+          + ("" if ok2 else f"  <- rc={rc2}, err={err2.getvalue()[:200]}"))
+
+    try:
+        legacy_audit.main(["--ids", "A", "--auto-page"], client=AutoClient(cards))
+        bad = "未拦下"
+    except UsageError as exc:
+        bad = str(exc)
+    ok3 = "--auto-page" in bad and "--tag" in bad
+    print(("PASS" if ok3 else "FAIL") + "  --auto-page 仅配 --tag"
+          + ("" if ok3 else f"  <- {bad}"))
+    return ok1 and ok2 and ok3
+
+
+def test_fix_preview_and_apply_cases():
+    """存量格式修复：默认只读预览；写云必须显式 --fix-apply --confirm-fix 且回读验收。"""
+    dirty = ("#AI/测试\n某对象\n\n要点：\n"
+             "- **甲**：含`代码`的足够长内容\n* * *\n")
+    clean = ("#AI/测试\n某对象\n\n要点：\n"
+             "- 甲：含代码的足够长内容\n")
+
+    class FixClient:
+        def __init__(self, content, echo_id=True):
+            self.rows = {"A": content}
+            self.echo_id = echo_id
+            self.updates = []
+
+        def tool(self, name, args=None):
+            args = dict(args or {})
+            if name == "memo_batch_get":
+                want = args.get("ids") or []
+                return {"structuredContent": {"memos": [
+                    {"id": mid, "content": self.rows[mid]} for mid in want if mid in self.rows]}}
+            if name == "memo_update":
+                self.updates.append(dict(args))
+                if not self.echo_id:
+                    return {"structuredContent": {}}
+                self.rows[args["id"]] = args["content"]
+                return {"structuredContent": {"id": args["id"]}}
+            raise AssertionError(name)
+
+    c1 = FixClient(dirty)
+    out1, err1 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out1), contextlib.redirect_stderr(err1):
+        rc1 = legacy_audit.main(["--ids", "A", "--fix-preview"], client=c1)
+    ok1 = (rc1 == 1 and "[可修] A" in out1.getvalue()
+           and "可机械修复 1 张" in out1.getvalue() and c1.updates == []
+           and c1.rows["A"] == dirty)
+    print(("PASS" if ok1 else "FAIL") + "  --fix-preview 只读展示、不写云"
+          + ("" if ok1 else f"  <- rc={rc1}, updates={c1.updates}, out={out1.getvalue()[-160:]}"))
+
+    c2 = FixClient(dirty)
+    bad = ""
+    try:
+        legacy_audit.main(["--ids", "A", "--fix-apply"], client=c2)
+    except UsageError as exc:
+        bad = str(exc)
+    ok2 = "confirm-fix" in bad and c2.updates == []
+    print(("PASS" if ok2 else "FAIL") + "  --fix-apply 缺 --confirm-fix 拒绝且不写"
+          + ("" if ok2 else f"  <- {bad}, updates={c2.updates}"))
+
+    c3 = FixClient(dirty)
+    out3, err3 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out3), contextlib.redirect_stderr(err3):
+        rc3 = legacy_audit.main(["--ids", "A", "--fix-apply", "--confirm-fix"], client=c3)
+    ok3 = (rc3 == 0 and "[已修复] A" in out3.getvalue() and len(c3.updates) == 1
+           and c3.rows["A"] == clean.rstrip("\n")
+           and legacy_audit.audit_one(c3.rows["A"]) == [])
+    print(("PASS" if ok3 else "FAIL") + "  --fix-apply --confirm-fix 写一次并回读验收"
+          + ("" if ok3 else f"  <- rc={rc3}, updates={c3.updates}, out={out3.getvalue()[-200:]}, err={err3.getvalue()[:160]}"))
+
+    c4 = FixClient(dirty, echo_id=False)
+    out4, err4 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out4), contextlib.redirect_stderr(err4):
+        rc4 = legacy_audit.main(["--ids", "A", "--fix-apply", "--confirm-fix"], client=c4)
+    ok4 = (rc4 == 1 and len(c4.updates) == 1 and "[失败] A" in err4.getvalue()
+           and "未确认 id" in err4.getvalue())
+    print(("PASS" if ok4 else "FAIL") + "  修复写响应缺 id 报失败不重发"
+          + ("" if ok4 else f"  <- rc={rc4}, updates={c4.updates}, err={err4.getvalue()[:200]}"))
+    return ok1 and ok2 and ok3 and ok4
+
+
 def run_case(name, content, want):
     """want 是**必须出现**的判据片段；细则项另由 validate_memo 自带用例守，此处不做全等。"""
     got = legacy_audit.audit_one(content)
@@ -206,6 +380,9 @@ def main() -> int:
     ok = all(run_case(*c) for c in CASES)
     ok = test_layered_classification() and ok
     ok = test_tag_pagination_and_truncation() and ok
+    ok = test_safe_fix_cases() and ok
+    ok = test_auto_page_cases() and ok
+    ok = test_fix_preview_and_apply_cases() and ok
     print("[批量] 全部通过" if ok else "[批量] 存在失败用例")
     return 0 if ok else 1
 
