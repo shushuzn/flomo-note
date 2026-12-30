@@ -145,6 +145,29 @@ removed = RL.remove_backlog(["待建甲", "不存在"])
 check("remove_backlog 只移除命中的对象", removed == ["待建甲"]
       and [x["name"] for x in RL.peek_backlog()] == ["待建乙"], RL.peek_backlog())
 RL.clear_backlog()
+RL.add_backlog([
+    {"name": "同源甲", "url": "https://example.com/same", "article": "/tmp/same.txt"},
+    {"name": "同源乙", "url": "https://example.com/same", "article": "/tmp/same.txt"},
+], url="https://example.com/same", article="/tmp/same.txt")
+grp = RL.next_backlog_group()
+check("next_backlog_group 一次返回同来源全部对象",
+      grp is not None and grp[0] == "https://example.com/same"
+      and [x["name"] for x in grp[1]] == ["同源甲", "同源乙"], grp)
+marked = RL.mark_backlog_attempt(["同源甲", "同源乙"])
+items = RL.peek_backlog()
+check("续作登记尝试次数与处理中状态",
+      marked == ["同源甲", "同源乙"]
+      and all(x["attempts"] == 1 and x["last_attempt"] and x["state"] == "in_progress"
+              for x in items), items)
+msg2 = RL.backlog_block_message()
+check("待建提醒按来源分组并带尝试信息",
+      "1 个来源" in msg2 and "同源甲" in msg2 and "同源乙" in msg2
+      and "已续作 1 次" in msg2, msg2)
+RL.add_backlog([{"name": "同源甲"}])
+check("重新 --defer 把处理中退回待处理",
+      next(x["state"] for x in RL.peek_backlog() if x["name"] == "同源甲") == "pending",
+      RL.peek_backlog())
+RL.clear_backlog()
 check("clear_backlog 清空", RL.peek_backlog() == [], RL.peek_backlog())
 
 # 并发保护：多个进程同时开账/记更新，锁内读改写不能互相覆盖。

@@ -9,7 +9,7 @@ description: Use when the user sends a link, asks to save an article, clip a web
 >
 > **先读后做（硬拦）**：每轮开工先完整读本文件，禁凭记忆复刻命令。读没读由凭证判：`python3 scripts/skill_load.py` 只打行号，读过该行后 `--quote "该行开头十余字"` 回填；凭证 12 小时有效、文档一改即失效。`fetch_article` / `publish` / `exit_confirm` 三处无凭证退出 9。
 >
-> **版本自愈**：技能目录有两份——镜像内副本（容器重启退回构建时提交）与持久副本（`~/flomo-note`，规范工作副本，入口经 `.user_skills` 软链指向它）。开工先 `python3 scripts/baseline_check.py` 判定本轮跑的是哪一份：非 `ok` 先修副本（见 `ENVIRONMENT.md` 的恢复命令）。所有 CLI 入口开跑前已自动快进，看到 `[同步] …已快进` 属正常，不必再手工 `pull`。只读命令取不到远端时照跑；**写云的三条命令（`publish` / `exit_confirm` / `retire`）在版本未确认时直接拒写并退出 8**——旧版跑只读还能靠人复核，旧版写云只能事后人工回滚。
+> **版本自愈**：技能目录有两份——镜像内副本（容器重启退回构建时提交）与持久副本（`~/flomo-note`，规范工作副本，入口经 `.user_skills` 软链指向它）。开工先 `python3 scripts/baseline_check.py` 判定本轮跑的是哪一份：非 `ok` 先修副本（见 `ENVIRONMENT.md` 的恢复命令）。CLI 入口开跑前自动快进，`[同步] …已快进` 属正常，不必手工 `pull`。只读命令取不到远端时照跑；**写云的三条命令（`publish` / `exit_confirm` / `retire`）在版本未确认时直接拒写并退出 8**——旧版跑只读还能靠人复核，旧版写云只能事后人工回滚。
 
 ## 一、根本纪律（三条）
 
@@ -170,7 +170,7 @@ description: Use when the user sends a link, asks to save an article, clip a web
 **本节管**顺序与每步完成判据；**不管**规则本身（细则查第二节）。标「阻塞」的步骤未完成不得进下一步。
 
 ### 1. 抓取
-`python scripts/fetch_article.py <url>`，抓完读回全文，抓到即开账，同批多链接加 `--batch`；出网失败（含 403/429）自动经远端服务器再取并标注来源，远端未配 / 未取到分报。待建对象见下条。**粘贴全文**走 `--from-file <文件> --slug <名>`：落盘开账，键 `paste://<名>`，关账与报告都用它。arXiv `abs` 页只算摘要：有 HTML 先读 HTML，没有再读 PDF；只有摘要时清单标「摘要级」，正文不写摘要读数。只给主题词时禁索要链接：`fetch_article.py` 认出非链接入参即转交 `source_hunt.py` 取源（逐条真抓，词块须在正文出现），不得回「给我链接」。开账后会打印跨轮待建清单；`python scripts/fetch_article.py --resume-backlog` 按原素材续作首个待建对象。
+`python scripts/fetch_article.py <url>`，抓完读回全文，抓到即开账，同批多链接加 `--batch`；出网失败（含 403/429）自动经远端服务器再取并标注来源，远端未配 / 未取到分报。**粘贴全文**走 `--from-file <文件> --slug <名>`：落盘开账，键 `paste://<名>`，关账与报告都用它。arXiv `abs` 页只算摘要：有 HTML 先读 HTML，没有再读 PDF；只有摘要时清单标「摘要级」，正文不写摘要读数。只给主题词时禁索要链接：`fetch_article.py` 认出非链接入参即转交 `source_hunt.py` 取源（逐条真抓，词块须在正文出现），不得回「给我链接」。开账后会打印跨轮待建清单；`python scripts/fetch_article.py --resume-backlog` 按原素材续作同源待建组。
 
 ### 2. 验证
 专业术语须真搜索标准名称与定义：**环境搜索工具优先，没有或报错时才用 `search_web.py` 兜底**；同词已有未过期回执时 `source_hunt.py` 直接复用、不再打引擎。两条路的结果都要落回执：本脚本每跑一次自己写一条，平台工具的结果用 `search_web.py --import <JSON或原始文本> --query "<查询词>"` 记入（原始文本自动提 URL 与标题）。`verify.json` 里的 `search_url` 必须是回执里出现过的地址——只校验「抓得到、页面里有这个词」挡不住手填：猜得到的官方页两条都满足，故写卡与关账另判「地址在不在回执」；回执默认 24 小时过期。非术语卡用 `--skip-web --skip-reason "理由"`；检索无果见 H29。
@@ -210,7 +210,7 @@ description: Use when the user sends a link, asks to save an article, clip a web
 
 ## 四、收尾输出
 
-**报告校验（阻塞）**：先 `scripts/report_check.py --preflight --text "<全文>"` 本地预检（不读账本），过后再 `scripts/report_check.py --url <链接> --text "<全文>" --emit _tmp/report_<slug>.send.txt` 正式对账，不过不出稿；通过后末条回复**逐字复制定稿**，不另写一版（H30）。
+**报告校验（阻塞）**：先 `scripts/report_check.py --preflight --text "<全文>"` 预检（`--skeleton --url <链接>` 出骨架并补占位），再 `scripts/report_check.py --url <链接> --text "<全文>" --emit _tmp/report_<slug>.send.txt` 正式对账，不过不出稿；通过后末条回复**逐字复制定稿**，不另写一版（H30）。
 
 自然语言报，说明段上限 120 字（每加一张 +30）；**每张卡那句话 ≤40 字**，超了就是复述卡片。不出现字段表、管道符串、工具名、失败码；不写命中数、抓取过程与分卡论证。
 

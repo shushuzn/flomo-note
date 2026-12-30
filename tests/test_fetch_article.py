@@ -475,19 +475,24 @@ def test_resume_backlog_entry():
         src.write_text("待建对象的原文材料，长度足够。", encoding="utf-8")
         out = Path(tmp) / "article_backlog_demo.txt"
         round_ledger.clear_backlog()
-        round_ledger.add_backlog([{"name": "待建对象", "url": "paste://backlog-demo",
-                                   "article": str(src)}], url="paste://backlog-demo",
-                                 article=str(src))
+        round_ledger.add_backlog([
+            {"name": "待建对象", "url": "paste://backlog-demo", "article": str(src)},
+            {"name": "待建对象乙", "url": "paste://backlog-demo", "article": str(src)},
+        ], url="paste://backlog-demo", article=str(src))
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             code = FA.main(["--resume-backlog", "--out", str(out), "--min-chars", "5"])
         text = buf.getvalue()
         check("--resume-backlog 续作成功", code == 0 and out.exists(), code)
-        check("续作输出点名待建对象与 --done",
-              "[续作] 待建对象：待建对象" in text and '--done "待建对象"' in text, text[:300])
+        check("续作一次带走同来源全部待建对象并给 --done 清单",
+              "[续作] 待建对象：待建对象、待建对象乙" in text
+              and '--done "待建对象,待建对象乙"' in text, text[:400])
         check("续作重新开账原素材",
               any(r.get("url") == "paste://backlog-demo" for r in round_ledger.pending()),
               round_ledger.pending())
+        check("续作登记尝试次数",
+              all(x["attempts"] == 1 for x in round_ledger.peek_backlog()),
+              round_ledger.peek_backlog())
         with contextlib.redirect_stdout(io.StringIO()):
             round_ledger.close_round("paste://backlog-demo", "exit", "测试收尾")
         round_ledger.clear_backlog()

@@ -29,6 +29,10 @@
 - `legacy_audit` 任职动作正则排除「主任 / 责任」等词中的「任」：此前所有带「主任」的职务卡都会被误判成事件名，补回归用例。
 
 ## [未发布]
+- `legacy_audit --tag` 改为按 `memo_search` 日期游标分页（单页 50），达到 `--limit` 仍未扫完时输出 `[截断]` 并退出 2；完整且无待修退出 0、有待修退出 1。
+- `dedup` 对同一 id 跨关键词或标签重复命中只打印首份快照并提示已见跳过数；`--limit` 超过 `memo_search` 单次上限 50 时告警并按 50 请求。
+- 跨轮待建清单按来源 URL 分组续作并记录尝试次数、最近尝试时间与处理状态；`fetch_article --resume-backlog` 一次续作同一来源全部待建对象并提示批量 `--done` 参数。
+- `report_check` 新增 `--skeleton --url <链接>`（可配 `--out`）按账本与云端元数据生成报告骨架；骨架占位句未补全时预检拦截。
 - 跨轮待建清单：`round_ledger` 新增 `object_backlog.json` 持久清单；`exit_confirm` 支持 `--defer` 记入本轮未建完、`--done` 移除已完成对象；`fetch_article` 开账后自动打印清单，`--resume-backlog` 按原素材续作首个待建对象。
 - `search_web --import` 支持平台搜索回包原始文本：自动提取 http(s) URL 与同行/相邻行标题，不再要求手工拼 JSON；保留原有 JSON 结果数组入口。
 - `report_check` 新增 `--preflight`：不读账本与云端，先跑本地格式、句长、PS、说明段长度规则，把报告返工拦在正式校验之前。

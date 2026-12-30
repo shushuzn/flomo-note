@@ -678,8 +678,9 @@ def ingest_paste(src: Path, ns: dict) -> int:
         print(f"[关账] 本轮已开账：建卡或退出后跑 exit_confirm.py --url {key} 关闭，"
               "否则下次抓取被拦")
         if ns.get("resume_name"):
+            done_arg = ns.get("resume_done") or ns["resume_name"]
             print(f"[续作] 本轮继续待建对象：{ns['resume_name']}——"
-                  f"关账时加 --done \"{ns['resume_name']}\"")
+                  f"关账时加 --done \"{done_arg}\"")
         _print_backlog_reminder()
     print(f"[下一步] 读回全文：Read {out}（流程第 1 步纪律，未读回不得提炼）")
     if ns["echo"]:
@@ -719,26 +720,32 @@ def main(argv: list[str] | None = None) -> int:
     # `--out p.html <url>` 会把 `--out` 当链接、报「不是 http(s) 链接：--out」）。
     ns, pos = parse_options(args, _OPTS, positional_ok=True)
     resume_name = ""
+    resume_done = ""
     if ns["resume_backlog"]:
         if pos or ns["from_file"]:
             raise UsageError("--resume-backlog 与位置参数 URL / --from-file 只能给一个")
-        item = round_ledger.next_backlog()
-        if item is None:
+        group = round_ledger.next_backlog_group()
+        if group is None:
             print("[待建] 跨轮待建清单为空，没有可续作的对象")
             return 0
-        resume_name = item["name"]
-        src = item.get("url") or ""
+        src, items = group
+        names = [it["name"] for it in items]
+        resume_name = "、".join(names)
+        resume_done = ",".join(names)
         print(f"[续作] 待建对象：{resume_name}（来源：{src or '未记'}）")
         if src.startswith("paste://"):
-            article = item.get("article") or ""
+            article = next((it.get("article") for it in items if it.get("article")), "") or ""
             if not article or not Path(article).exists():
                 print(f"[失败] 原粘贴正文不存在：{article or '（未记路径）'}——"
                       "无法按原素材续作，请重新提供原文", file=sys.stderr)
                 return 1
+            round_ledger.mark_backlog_attempt(names)
             ns["from_file"] = article
             ns["slug"] = src[len("paste://"):] or ns["slug"]
             ns["resume_name"] = resume_name
+            ns["resume_done"] = resume_done
         elif src.startswith(("http://", "https://")):
+            round_ledger.mark_backlog_attempt(names)
             pos = [src]
         else:
             print(f"[失败] 待建对象「{resume_name}」没有可用的来源："
@@ -879,7 +886,8 @@ def main(argv: list[str] | None = None) -> int:
         round_ledger.open_round(original_url, str(out))
         print("[关账] 本轮已开账：建卡或退出后跑 exit_confirm.py --url 关闭，否则下次抓取被拦")
         if resume_name:
-            print(f"[续作] 本轮继续待建对象：{resume_name}——关账时加 --done \"{resume_name}\"")
+            print(f"[续作] 本轮继续待建对象：{resume_name}——"
+                  f"关账时加 --done \"{resume_done or resume_name}\"")
         _print_backlog_reminder()
     print(f"[下一步] 读回全文：Read {out}（流程第 1 步纪律，未读回不得提炼）")
     if echo:

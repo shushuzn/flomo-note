@@ -371,6 +371,26 @@ def _run_all() -> int:
     rc = _rcpre.main(["--preflight", "--text", _pre + "\n\nPS：" + "这" * 60])
     check("预检：PS 超 60 字被拦", rc == 1, f"退出码 {rc}")
 
+    # 12. 报告骨架：按账本 id + 云端元数据自动生成，占位未补不得过预检
+    _prepare(mixed_ids, updated=["MjY0MTIzNTQw"])
+    skel_path = Path(tempfile.mkdtemp(prefix="rc_skel_")) / "report.txt"
+    rc = _rcpre.main(["--skeleton", "--url", URL, "--out", str(skel_path)])
+    skel = skel_path.read_text(encoding="utf-8") if skel_path.exists() else ""
+    check("--skeleton 生成报告骨架",
+          rc == 0 and "新建 2 张，更新 1 张。" in skel
+          and "MjY0MTIzNTAw，#产业/游戏，实测 444 字" in skel
+          and "MjY0MTIzNTMw，#科技/编程语言 #产业/游戏，实测 479 字" in skel
+          and "MjY0MTIzNTQw，#产业/游戏，实测 512 字" in skel
+          and "更新：\n\n- 场景图：" in skel, skel[:500])
+    rc = _rcpre.main(["--preflight", "--text", skel])
+    check("骨架占位文本不能原样过预检", rc == 1, f"退出码 {rc}")
+    filled = skel.replace("待补一句话", "引擎里搭逻辑的节点图，记它的边界").replace(
+        "待补一句评价", "值得留意的是边界")
+    rc = _rcpre.main(["--preflight", "--text", filled])
+    check("补全骨架后预检通过", rc == 0, f"退出码 {rc}")
+    rc = _run(filled)
+    check("补全骨架后正式校验通过", rc == 0, f"退出码 {rc}")
+
     print(f"\n{sum(RESULTS)}/{len(RESULTS)} 通过")
     return 0 if all(RESULTS) else 1
 

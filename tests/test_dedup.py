@@ -314,6 +314,24 @@ def test_candidate_aggregation():
     check("聚合路径退出码 0", code == 0, code)
 
 
+def test_limit_warning_and_duplicate_hits():
+    """--limit 超服务端 50 要告警并按 50 发；跨关键词同 id 只打印一次快照。"""
+    same = card("SAME", "同一张卡")
+    client = FakeClient(search_map={"甲": [same], "乙": [same]}, batch={"SAME": same})
+    code, out, err = run(["--keywords", "甲,乙", "--limit", "100"], client)
+    searches = [c[1] for c in client.calls if c[0] == "memo_search"]
+    check("超限按 50 发且提示", all(a.get("limit") == 50 for a in searches)
+          and "上限 50" in err, (searches, err[:160]))
+    listed = [ln for ln in out.splitlines()
+              if ln.lstrip().startswith("SAME | 100 字 | AI/测试 | 同一张卡")]
+    fulls = [ln for ln in out.splitlines()
+             if ln.startswith("===== SAME | 100 字 | AI/测试 | 同一张卡")]
+    check("重复命中只打印一次快照", len(listed) == 1 and len(fulls) == 1,
+          (listed, fulls))
+    check("重复命中在抬头计数", "已见 1 条跳过" in out, out[:300])
+    check("退出码 0", code == 0, code)
+
+
 if __name__ == "__main__":
     for fn in (test_per_keyword_calls, test_id_dedup_and_batching,
                test_default_full_cap_is_explicit, test_explicit_ids,
@@ -321,7 +339,7 @@ if __name__ == "__main__":
                test_no_full, test_failure_not_empty, test_recommended_mode,
                test_bad_numeric_args, test_recommended_writes_postcheck, test_bad_option_syntax,
                test_concept_line_with_blank_after_tags,
-               test_candidate_aggregation):
+               test_candidate_aggregation, test_limit_warning_and_duplicate_hits):
         fn()
     ok = all(RESULTS)
     print(f"\n{'全部通过' if ok else '存在失败'}（{len(RESULTS)} 项）")

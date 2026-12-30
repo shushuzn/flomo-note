@@ -4,7 +4,10 @@
 人名题）与新建时的 5.15 同源。这层只验证它们能被稳定地组合出来。
 """
 
+import contextlib
+import io
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -61,6 +64,54 @@ def test_layered_classification():
     return ok
 
 
+def test_tag_pagination_and_truncation():
+    """`--tag` 必须按日期游标翻页；达到 --limit 未扫完要返回 2 并明说截断。"""
+    clean = ("#时政/人事\n福建省委书记\n\n福建省委书记是主要负责人。\n\n"
+             "要点：\n- 历任人员：甲（2021 年任，在任）\n")
+    base = datetime(2026, 1, 1)
+    cards = [{
+        "id": f"P{i:03d}" if i >= 100 else f"P{i:02d}",
+        "content": clean,
+        "tags": ["时政/人事"],
+        "created_at": (base + timedelta(days=i)).strftime("%Y-%m-%d") + " 10:00:00",
+    } for i in range(70)]
+
+    class PagedClient:
+        def __init__(self, rows):
+            self.rows = rows
+            self.calls = []
+
+        def tool(self, name, args=None):
+            args = dict(args or {})
+            self.calls.append((name, args))
+            if name == "memo_batch_get":
+                want = set(args.get("ids") or [])
+                return {"structuredContent": {"memos": [m for m in self.rows if m["id"] in want]}}
+            assert name == "memo_search", name
+            end = args.get("end_date") or "9999-12-31"
+            rows = [m for m in self.rows if m["created_at"][:10] <= end]
+            rows.sort(key=lambda m: m["created_at"], reverse=True)
+            return {"structuredContent": {"memos": rows[:args.get("limit", 10)]}}
+
+    client = PagedClient(cards)
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = legacy_audit.main(["--tag", "时政/人事", "--limit", "80"], client=client)
+    search_calls = [a for n, a in client.calls if n == "memo_search"]
+    ok = (rc == 0 and "体检 70 张" in out.getvalue() and len(search_calls) == 2
+          and any("end_date" in c for c in search_calls))
+    print(("PASS" if ok else "FAIL") + "  按日期游标翻页取全 70 张"
+          + ("" if ok else f"  <- rc={rc}, search_calls={search_calls}, out={out.getvalue()[-160:]}"))
+    client2 = PagedClient(cards)
+    out2, err2 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err2):
+        rc2 = legacy_audit.main(["--tag", "时政/人事", "--limit", "50"], client=client2)
+    ok2 = (rc2 == 2 and "[截断]" in err2.getvalue() and "体检 50 张" in out2.getvalue())
+    print(("PASS" if ok2 else "FAIL") + "  达到 limit 未扫完返回 2 并提示截断"
+          + ("" if ok2 else f"  <- rc={rc2}, err={err2.getvalue()[:160]}"))
+    return ok and ok2
+
+
 def run_case(name, content, want):
     """want 是**必须出现**的判据片段；细则项另由 validate_memo 自带用例守，此处不做全等。"""
     got = legacy_audit.audit_one(content)
@@ -75,6 +126,7 @@ def run_case(name, content, want):
 def main() -> int:
     ok = all(run_case(*c) for c in CASES)
     ok = test_layered_classification() and ok
+    ok = test_tag_pagination_and_truncation() and ok
     print("[批量] 全部通过" if ok else "[批量] 存在失败用例")
     return 0 if ok else 1
 

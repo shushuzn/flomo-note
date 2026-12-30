@@ -91,6 +91,11 @@ LEAK_WORDS = ("对象清单", "术语核验", "查重命中", "查重结果", "�
               "需要我", "要不要我", "是否要我", "请你确认", "等你确认",
               "请你选择", "由你决定", "需要你确认")
 
+# `--skeleton` 生成的占位文本：不能原样过校验，必须作者补成真实一句话/评价。
+SKELETON_SENTENCE = "待补一句话"
+SKELETON_PS = "待补一句评价"
+SKELETON_PLACEHOLDERS = (SKELETON_SENTENCE, SKELETON_PS)
+
 
 # 每张卡那句话的上限。报告的作用是让人对上 id，不是替代卡片本身：
 # 一句话超过 40 字就会开始复述卡片内容，读者要么去读卡、要么被这段挤掉注意力。
@@ -151,6 +156,9 @@ def _parse_report(text: str) -> ParsedReport:
             errors.append(
                 f"报告里出现执行侧中间产物或请示语「{_w}」——只报结果，"
                 f"过程与请示都不写（H6g）")
+    for _ph in SKELETON_PLACEHOLDERS:
+        if _ph in text:
+            errors.append(f"报告里还有骨架占位「{_ph}」——补成真实一句话/评价后再校验")
 
     # ---- 明细行与「新建 / 更新」分段解析 ----
     detail_rows = []
@@ -286,6 +294,62 @@ def _parse_report(text: str) -> ParsedReport:
     )
 
 
+def _memo_head(memo: dict) -> tuple[str, str, str, object]:
+    """取云端回读的标签行/概念名/标签串/实测字数（与正式对账同一归一化）。"""
+    raw = (memo.get("content") or "").replace("\r\n", "\n")
+    raw = "\n".join(FC._strip_trailing_br(ln) for ln in raw.split("\n"))
+    lines = [ln.strip() for ln in raw.split("\n")]
+    first = lines[0] if lines else ""
+    second = lines[1] if len(lines) > 1 else ""
+    tags = " ".join(t for t in first.split() if t.startswith("#"))
+    return first, second, tags, memo.get("word_count")
+
+
+def build_report_skeleton(ids: list[str], updated_ids: list[str]) -> str:
+    """按账本 id 与云端元数据生成报告骨架（占位句需作者补全）。"""
+    if not ids:
+        raise ValueError("本轮没有已建卡，无需生成报告骨架")
+    marked = set(updated_ids)
+    created = [i for i in ids if i not in marked]
+    updated = [i for i in ids if i in marked]
+    batch: dict[str, dict] = {}
+    try:
+        batch = verify_card.fetch_many(ids)
+    except Exception:  # noqa: BLE001 — 批量失败逐张回退，错误由单张读取报全
+        batch = {}
+    rows: dict[str, tuple[str, str, str, object]] = {}
+    for rid in ids:
+        memo = batch.get(rid)
+        if memo is None:
+            try:
+                memo = verify_card.fetch(rid)
+            except Exception as exc:
+                raise ValueError(f"{rid} 回读失败：{exc}") from exc
+        first, second, tags, n = _memo_head(memo)
+        if not second:
+            raise ValueError(f"{rid} 云端读不到概念名行（第二行是空的）")
+        if not tags:
+            raise ValueError(f"{rid} 云端首行没有标签")
+        if n is None:
+            raise ValueError(f"{rid} 云端未给实测字数")
+        rows[rid] = (first, second, tags, n)
+
+    opening = (f"新建 {len(created)} 张，更新 {len(updated)} 张。" if created and updated
+               else f"新建 {len(created)} 张。" if created
+               else f"更新 {len(updated)} 张。")
+    out = [opening, ""]
+    for kind, kind_ids in (("新建", created), ("更新", updated)):
+        if not kind_ids:
+            continue
+        out.extend([f"{kind}：", ""])
+        for rid in kind_ids:
+            _first, second, tags, n = rows[rid]
+            out.append(f"- {second}：{SKELETON_SENTENCE}。{rid}，{tags}，实测 {n} 字")
+        out.append("")
+    out.append(f"PS：{SKELETON_PS}。")
+    return "\n".join(out) + "\n"
+
+
 def preflight_report(text: str) -> tuple[list[str], ParsedReport]:
     """正式校验前的本地预检：只跑不依赖账本/云端的格式与字数规则。"""
     p = _parse_report(text)
@@ -306,12 +370,48 @@ def main(argv=None) -> int:
     ap.add_argument("--url", help="本轮素材链接，用于从账本取已建卡 id（--preflight 时不需要）")
     ap.add_argument("--preflight", action="store_true",
                     help="只做本地预检（格式/句长/PS/说明段），不读账本与云端")
+    ap.add_argument("--skeleton", action="store_true",
+                    help="按账本已建卡与云端元数据生成报告骨架（占位句需补全）")
+    ap.add_argument("--out", help="--skeleton 输出文件路径；省略则打到 stdout")
     ap.add_argument("--emit", help="校验通过后把可原样发出的报告写到该路径，并打印指纹")
     ap.add_argument("--reply-file",
                     help="待发回复的文本文件；给了就与 --emit 的定稿逐字比对，"
                          "不一致即退出码 3（H30 的机械落点）")
     args = ap.parse_args(argv)
 
+    if args.skeleton:
+        if not args.url:
+            print("[报告骨架] 缺 --url（从账本取本轮已建卡 id）", file=sys.stderr)
+            return 1
+        row = _round_for(args.url)
+        if row is None:
+            print(f"[报告骨架] 账本里没有这条素材：{args.url}", file=sys.stderr)
+            return 1
+        if not row.get("closed_at"):
+            print("[报告骨架] 该素材还没关账：先跑 exit_confirm 再生成骨架。", file=sys.stderr)
+            return 1
+        outcome = row.get("outcome") or ""
+        ids = [x.strip() for x in (row.get("detail") or "").split(",") if x.strip()]
+        if outcome != "published" or not ids:
+            print("[报告骨架] 本轮没有已建卡，无需生成报告骨架", file=sys.stderr)
+            return 1
+        marked = [x.strip() for x in (row.get("updated") or "").split(",") if x.strip()]
+        updated_ids = [i for i in ids if i in marked]
+        try:
+            skeleton = build_report_skeleton(ids, updated_ids)
+        except ValueError as exc:
+            print(f"[报告骨架] 生成失败：{exc}", file=sys.stderr)
+            return 1
+        summary = f"[报告骨架] 新建 {len(ids) - len(updated_ids)} 张 / 更新 {len(updated_ids)} 张"
+        if args.out:
+            out_path = Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(skeleton, encoding="utf-8")
+            print(f"{summary}，已写入 {args.out}；补全占位后先 --preflight 再正式校验")
+        else:
+            print(skeleton, end="")
+            print(f"{summary}（未写文件；加 --out 可落盘）", file=sys.stderr)
+        return 0
     if not args.report and not args.text:
         print("[报告校验] 缺 --report 或 --text", file=sys.stderr)
         return 1

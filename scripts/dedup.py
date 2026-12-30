@@ -188,14 +188,37 @@ def aggregate_candidates(seen: list[str], snapshots: dict[str, dict],
     return ranked, summary, multi
 
 
-def search_one(client: FlomoClient, label: str, args: dict) -> list[dict]:
-    """执行一次检索并**单独打印本次返回**（H3：每次调用的结果不许被合并掩盖）。"""
+def _filter_new_hits(memos: list[dict], printed: set[str]) -> tuple[list[dict], int]:
+    """按 id 过滤已打印过的命中，返回 (首次出现的条目, 重复条数)。"""
+    fresh: list[dict] = []
+    dup = 0
+    for m in memos:
+        mid = str(m.get("id") or "")
+        if mid and mid in printed:
+            dup += 1
+            continue
+        if mid:
+            printed.add(mid)
+        fresh.append(m)
+    return fresh, dup
+
+
+def search_one(client: FlomoClient, label: str, args: dict,
+               printed: set[str] | None = None) -> list[dict]:
+    """执行一次检索并**单独打印本次返回**（H3：每次调用的结果不许被合并掩盖）。
+
+    同一 id 跨关键词/标签命中时只打印首次快照，后续调用仍在抬头报总数与
+    「已见 N 条」，避免重复快照挤满输出（H3 的逐次调用与逐次计数不变）。
+    """
     res = client.tool("memo_search", args)
     memos = _result_memos(res)
-    print(f"── {label} → {len(memos)} 条")
+    seen_printed = printed if printed is not None else set()
+    fresh, dup = _filter_new_hits(memos, seen_printed)
+    suffix = f"（已见 {dup} 条跳过）" if dup else ""
+    print(f"── {label} → {len(memos)} 条{suffix}")
     if not memos:
         print("   （无命中）")
-    for m in memos:
+    for m in fresh:
         print("   " + brief_line(m))
     return memos
 
@@ -262,6 +285,10 @@ def main(argv: list[str] | None = None, client=None) -> int:
 
     if not keywords_raw and not tag and not anchor and not ids_raw:
         raise UsageError("至少给 --keywords / --tag / --id / --ids 之一")
+    search_limit = min(limit, 50)
+    if (keywords_raw or tag) and limit > 50:
+        print(f"[提示] --limit {limit} 超过 memo_search 单次上限 50，"
+              "本次按 50 查；更多候选请拆关键词或加 --tag", file=sys.stderr)
 
     # 末行 `[汇总]` 是「到底查了几张」的唯一依据，而它恰好在输出最末——接
     # `| head -N` 一截就没了，剩下的正文看起来完全正常，于是「查了但没读到结论」
@@ -283,6 +310,7 @@ def main(argv: list[str] | None = None, client=None) -> int:
     seen: list[str] = []
     fetched: list[str] = []
     snapshots: dict[str, dict] = {}
+    printed_hits: set[str] = set()
     explicit = split_keywords(ids_raw)
     try:
         if explicit:
@@ -293,10 +321,12 @@ def main(argv: list[str] | None = None, client=None) -> int:
             # 复盘路：按本卡 id 定向推荐（memo_recommended 的参数名就是 id）
             res = client.tool("memo_recommended", {"id": anchor, "limit": limit})
             memos = _result_memos(res)
-            print(f"── memo_recommended id={anchor} → {len(memos)} 条")
+            fresh, dup = _filter_new_hits(memos, printed_hits)
+            suffix = f"（已见 {dup} 条跳过）" if dup else ""
+            print(f"── memo_recommended id={anchor} → {len(memos)} 条{suffix}")
             if not memos:
                 print("   （无命中）")
-            for m in memos:
+            for m in fresh:
                 print("   " + brief_line(m))
             collect(memos, seen, snapshots)
         if keywords_raw or tag:
@@ -306,13 +336,15 @@ def main(argv: list[str] | None = None, client=None) -> int:
             for kw in keywords:
                 idx += 1
                 memos = search_one(
-                    client, f"关键词 {idx}/{total}：{kw}", {"keywords": kw, "limit": limit}
+                    client, f"关键词 {idx}/{total}：{kw}",
+                    {"keywords": kw, "limit": search_limit}, printed_hits
                 )
                 collect(memos, seen, snapshots)
             if tag:
                 idx += 1
                 memos = search_one(
-                    client, f"标签 {idx}/{total}：{tag}", {"tag": tag, "limit": limit}
+                    client, f"标签 {idx}/{total}：{tag}",
+                    {"tag": tag, "limit": search_limit}, printed_hits
                 )
                 collect(memos, seen, snapshots)
     except ServerRefusal as exc:

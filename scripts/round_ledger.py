@@ -336,11 +336,18 @@ def _load_backlog(path: Path) -> dict:
         name = str(item.get("name") or "").strip()
         if not name:
             continue
+        try:
+            attempts = max(0, int(item.get("attempts") or 0))
+        except (TypeError, ValueError):
+            attempts = 0
         clean.append({
             "name": name,
             "url": str(item.get("url") or ""),
             "article": str(item.get("article") or ""),
             "added_at": str(item.get("added_at") or ""),
+            "attempts": attempts,
+            "last_attempt": str(item.get("last_attempt") or ""),
+            "state": str(item.get("state") or "pending"),
         })
     return {"items": clean}
 
@@ -356,20 +363,32 @@ def add_backlog(items: list[dict], url: str = "", article: str = "") -> list[str
     added: list[str] = []
     with _store_lock(path):
         data = _load_backlog(path)
-        have = {it["name"] for it in data["items"]}
+        index = {it["name"]: it for it in data["items"]}
+        changed = False
         for raw in items:
             name = str(raw.get("name") or raw.get("object") or "").strip()
-            if not name or name in have:
+            if not name:
                 continue
-            have.add(name)
-            data["items"].append({
+            if name in index:
+                existing = index[name]
+                # 同一轮重新 --defer：上一轮续作未完成时把状态退回待处理。
+                if existing.get("state") != "pending":
+                    existing["state"] = "pending"
+                    changed = True
+                continue
+            entry = {
                 "name": name,
                 "url": str(raw.get("url") or url or ""),
                 "article": str(raw.get("article") or article or ""),
                 "added_at": datetime.now().isoformat(timespec="seconds"),
-            })
+                "attempts": 0,
+                "last_attempt": "",
+                "state": "pending",
+            }
+            index[name] = entry
+            data["items"].append(entry)
             added.append(name)
-        if added:
+        if added or changed:
             _write_json_atomic(path, data, indent=2)
     return added
 
@@ -403,8 +422,42 @@ def clear_backlog() -> None:
 
 def next_backlog() -> dict | None:
     """取最早记入的待建对象；清单为空返回 None。"""
+    group = next_backlog_group()
+    return group[1][0] if group else None
+
+
+def next_backlog_group() -> tuple[str, list[dict]] | None:
+    """取最早来源 URL 及其全部待建对象；清单为空返回 None。
+
+    同一篇素材留下的多个待建对象一次续作处理，避免每个对象都重抓同一 URL。
+    """
     items = peek_backlog()
-    return items[0] if items else None
+    if not items:
+        return None
+    src = items[0].get("url") or ""
+    same = [it for it in items if (it.get("url") or "") == src]
+    return src, same
+
+
+def mark_backlog_attempt(names: list[str]) -> list[str]:
+    """续作开始时登记尝试次数、最近尝试时间与处理中状态。"""
+    targets = {str(n).strip() for n in names if str(n).strip()}
+    if not targets:
+        return []
+    path = backlog_path()
+    marked: list[str] = []
+    with _store_lock(path):
+        data = _load_backlog(path)
+        now = datetime.now().isoformat(timespec="seconds")
+        for it in data["items"]:
+            if it["name"] in targets:
+                it["attempts"] = int(it.get("attempts") or 0) + 1
+                it["last_attempt"] = now
+                it["state"] = "in_progress"
+                marked.append(it["name"])
+        if marked:
+            _write_json_atomic(path, data, indent=2)
+    return marked
 
 
 def backlog_block_message() -> str:
@@ -412,10 +465,21 @@ def backlog_block_message() -> str:
     items = peek_backlog()
     if not items:
         return ""
-    lines = [f"[待建] 跨轮待建清单还有 {len(items)} 个对象未建卡："]
+    grouped: dict[str, list[dict]] = {}
     for it in items:
-        src = it.get("url") or "（未记来源）"
-        lines.append(f"  - {it['name']}（来源：{src}）")
+        grouped.setdefault(it.get("url") or "", []).append(it)
+    lines = [f"[待建] 跨轮待建清单还有 {len(items)} 个对象未建卡"
+             f"（{len(grouped)} 个来源）："]
+    for src, its in grouped.items():
+        parts = []
+        for it in its:
+            attempts = int(it.get("attempts") or 0)
+            note = ""
+            if attempts:
+                when = (it.get("last_attempt") or "")[:16].replace("T", " ")
+                note = f"（已续作 {attempts} 次" + (f"，最近 {when}" if when else "") + "）"
+            parts.append(it["name"] + note)
+        lines.append(f"  - {src or '（未记来源）'}：{'、'.join(parts)}")
     lines.append("续作：python scripts/fetch_article.py --resume-backlog")
     lines.append("完成后关账时加 --done \"名称,…\" 从清单移除。")
     return "\n".join(lines)

@@ -11,7 +11,7 @@
 
 判据不在这里新写：格式与内容项直接跑 validate_memo.check；干部题另判
 「概念名是人名」与「概念名带任职动作」，后者是事件名，不是对象名。
-退出码: 0 无待修 / 1 有待修项（当轮按 H22b 修卡）。
+退出码: 0 无待修且扫描完整 / 1 有待修项（当轮按 H22b 修卡） / 2 标签簇未扫完（取数截断）。
 """
 
 from __future__ import annotations
@@ -46,6 +46,8 @@ _OPTS = [
 # 任职动作词：概念名写成「某人任某职」「某职由某接任」，描述的是那一次人事动作，
 # 换一个时点就不成立（H6b 第 ④ 条），不是对象名。
 _APPOINT_RE = re.compile(r"(?<![主责信])任(?!务|天堂|何|性|期)|当选|履新|接任|卸任|调任|出任")
+# `memo_search` 单次服务端封顶 50，且不认 offset；按 `end_date` 日期游标往后翻。
+SEARCH_PAGE_LIMIT = 50
 # 干部簇标签：音译名的「名·姓」形态只在这一簇里读成人名卡，避免误伤译名机构。
 _CADRE_TAGS = ("人事", "反腐", "统战", "干部")
 # 带省级地名的「A·B」多是活动/品牌名（如「寻美江西·橙乡有约」），不是音译人名。
@@ -149,6 +151,45 @@ def classify_findings(ids: list[str], contents: dict[str, str],
     return groups
 
 
+def _collect_tag_ids(client: FlomoClient, tag: str, limit: int) -> tuple[list[str], bool]:
+    """按标签精确取卡 id（服务端按前缀返回，翻页后仍逐张核精确标签）。
+
+    返回 `(ids, truncated)`：达到 `--limit` 或日期游标无法前进时 `truncated=True`，
+    调用方必须明说「没扫完」，不能把截断当成「全簇干净」。
+    """
+    ids: list[str] = []
+    seen_ids: set[str] = set()
+    end_date = ""
+    while len(ids) < limit:
+        params: dict[str, object] = {"tag": tag, "limit": SEARCH_PAGE_LIMIT}
+        if end_date:
+            params["end_date"] = end_date
+        res = client.tool("memo_search", params)
+        memos = _result_memos(res)
+        if not memos:
+            return ids, False
+        for m in memos:
+            mid = str(m.get("id") or "")
+            if not mid or mid in seen_ids:
+                continue
+            seen_ids.add(mid)
+            if _has_tag(m, tag) and mid not in ids:
+                ids.append(mid)
+        if len(memos) < SEARCH_PAGE_LIMIT:
+            return ids[:limit], False
+        if len(ids) >= limit:
+            return ids[:limit], True
+        days = [(m.get("created_at") or "")[:10] for m in memos]
+        days = [d for d in days if re.match(r"^\d{4}-\d{2}-\d{2}$", d)]
+        if not days:
+            return ids, True
+        oldest = min(days)
+        if oldest == end_date:
+            return ids, True
+        end_date = oldest
+    return ids[:limit], True
+
+
 def main(argv: list[str] | None = None, client=None) -> int:
     force_utf8()
     args = list(sys.argv[1:] if argv is None else argv)
@@ -171,14 +212,16 @@ def main(argv: list[str] | None = None, client=None) -> int:
             return 1
 
     ids = [s.strip() for s in ids_raw.split(",") if s.strip()]
+    truncated = False
     if tag:
-        res = client.tool("memo_search", {"tag": tag, "limit": ns["limit"]})
-        for m in _result_memos(res):
-            mid = str(m.get("id") or "")
-            # memo_search 的 tag 是**前缀**匹配：查「时政/人事」会连带「时政/反腐」的卡。
-            # 按卡上的 tags 精确过滤，否则体检清单混入别簇，修出来的也是别簇的卡。
-            if mid and mid not in ids and _has_tag(m, tag):
+        tag_ids, truncated = _collect_tag_ids(client, tag, ns["limit"])
+        for mid in tag_ids:
+            if mid not in ids:
                 ids.append(mid)
+        if truncated:
+            print(f"[截断] 标签「{tag}」达到 --limit {ns['limit']} 或日期游标无法前进："
+                  "只体检到这部分，簇内可能还有卡未扫到（调大 --limit 继续，"
+                  "本次结果不得当作全簇干净）", file=sys.stderr)
 
     full = _fetch_all(client, ids)
     for mid in ids:
@@ -203,8 +246,11 @@ def main(argv: list[str] | None = None, client=None) -> int:
                 print(f"      - {r}")
     print(f"[批量] 体检 {len(ids)} 张，待修 {bad} 张"
           + ("（" + " / ".join(f"{k} {len(groups[k])}" for k in GROUP_ORDER if groups[k]) + "）"
-             if bad else ""))
-    return 1 if bad else 0
+             if bad else "")
+          + ("；扫描未完整" if truncated else ""))
+    if bad:
+        return 1
+    return 2 if truncated else 0
 
 
 if __name__ == "__main__":
