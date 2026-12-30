@@ -1004,6 +1004,40 @@ def run_read_429_retry_cases():
             raised = True
         RESULTS.append(("写·429 不自动重发",
                         raised and e3.calls == 1 and sleeps.count(1.0) == 2))
+
+        class SeqBoom:
+            def __init__(self, statuses):
+                self.statuses = list(statuses)
+                self.calls = 0
+
+            def post(self, payload, idempotent=True):
+                self.calls += 1
+                status = self.statuses.pop(0) if self.statuses else 200
+                if status == 200:
+                    return {"ok": True}
+                cls = FC.RateLimited if status == 429 else FC.ServerRefusal
+                raise cls(f"HTTP {status}", status=status, body="x")
+
+        sleeps.clear()
+        c4 = object.__new__(FC.FlomoClient)
+        e4 = SeqBoom([503, 503, 429, 200])
+        c4._post = e4.post
+        res4 = FC.FlomoClient.tool(c4, "memo_batch_get", {"ids": ["x"]})
+        RESULTS.append(("读·5xx 两次后遇 429 仍单独重试一次",
+                        res4 == {"ok": True} and e4.calls == 4
+                        and sleeps == [1.5, 3.0, 1.0]))
+
+        sleeps.clear()
+        c5 = object.__new__(FC.FlomoClient)
+        e5 = SeqBoom([503, 503, 429, 429])
+        c5._post = e5.post
+        raised = False
+        try:
+            FC.FlomoClient.tool(c5, "memo_search", {"keywords": "a"})
+        except FC.RateLimited:
+            raised = True
+        RESULTS.append(("读·5xx 后连续 429 报 RateLimited 不再多吃 5xx 额度",
+                        raised and e5.calls == 4 and sleeps == [1.5, 3.0, 1.0]))
     finally:
         FC.time.sleep = saved_sleep
         FC.acquire_write_slot = saved_acq

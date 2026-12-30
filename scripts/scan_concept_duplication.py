@@ -14,7 +14,8 @@
 
 退出码：
   0  扫完，所有标签簇取数成功
-  2  参数写错 / 标签文件不存在 / 有标签簇取数失败（结论只在已取到的卡里成立）
+  2  参数写错 / 标签文件不存在 / 有标签簇取数失败 / --full 有簇未取尽
+     （结论只在已取到的卡里成立）
 """
 import json
 import re
@@ -96,9 +97,13 @@ def main(argv=None, client=None):
     # 标签解析与取卡逻辑同源（scan_qualified_concepts），不另写第二份实现。
     seen, failed, truncated = collect_memos(c, tags, ns["limit"], full=ns["full"])
     if truncated:
-        print(f"[warn] {len(truncated)} 个标签簇只取到最新 {ns['limit']} 张"
-              f"（{', '.join(truncated)}）——同名簇的结论只覆盖这批卡，"
-              "要全量请加 --full", file=sys.stderr)
+        if ns["full"]:
+            print(f"[warn] {len(truncated)} 个标签簇未取尽（{', '.join(truncated)}）——"
+                  "同名簇的结论只覆盖已取到的卡，不能当整簇结论", file=sys.stderr)
+        else:
+            print(f"[warn] {len(truncated)} 个标签簇只取到最新 {ns['limit']} 张"
+                  f"（{', '.join(truncated)}）——同名簇的结论只覆盖这批卡，"
+                  "要全量请加 --full", file=sys.stderr)
     if failed:
         print(f"[warn] {len(failed)} 个标签簇取数失败：{', '.join(failed)}——"
               f"下面的同名簇只在已取到的卡里成立，不代表其余簇没有问题", file=sys.stderr)
@@ -123,11 +128,17 @@ def main(argv=None, client=None):
     else:
         out = Path(__file__).resolve().parent.parent / "_tmp" / "concept_dupes.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"failed_tags": failed, "dupes": dupes}, ensure_ascii=False, indent=2), encoding="utf-8")
+    out.write_text(json.dumps({
+        "mode": "full" if ns["full"] else "sample",
+        "scanned": len(seen),
+        "failed_tags": failed,
+        "truncated_tags": truncated,
+        "dupes": dupes,
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
     print("\n" + "=" * 72)
     print(f"[out] {out}")
 
-    return 2 if failed else 0
+    return 2 if (failed or (ns["full"] and truncated)) else 0
 
 if __name__ == "__main__":
     sys.exit(cli_entry(main, errors=(FlomoError, UsageError)))

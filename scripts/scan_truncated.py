@@ -30,8 +30,11 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -70,8 +73,26 @@ def split_list(raw: str) -> list[str]:
     return out
 
 
-def all_tags(client) -> list[str]:
-    """取标签树里的全部标签路径。
+def write_json(path: str, payload: dict) -> None:
+    """同目录临时文件 + `os.replace` 原子写，失败清理临时文件并保留旧文件。"""
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=out.name + ".", suffix=".tmp", dir=str(out.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, ensure_ascii=False, indent=1) + "\n")
+        os.replace(tmp_name, out)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+def all_tags(client) -> tuple[list[str], list[str]]:
+    """取标签树里的全部标签路径；返回 `(标签列表, 取数不完整说明)`。
+
+    第二个返回值不能丢：顶层补全失败或被截断时，枚举结果只是下界，
+    调用方必须把它计入「扫描不完整」，不能拿着残缺标签集输出「干净」。
 
     注意：`tag_tree` 只给标签名，**不给每个标签下的卡片数**（本项目实测），所以拿不到
     「该扫多少张」的期望值——扫描规模只能报「扫到了多少」，不能报「覆盖率」。
@@ -79,7 +100,7 @@ def all_tags(client) -> list[str]:
     一次拉全库会被服务端封顶 1000 条（实测 total 1025）。缺的不是随机尾部，而是
     排序靠后的簇——那些簇下的卡将一张都不进候选，扫描结果却照旧打「干净」。
     故条数不足时按顶层逐个 `prefix` 拼（顶层几十个，巡检本来就要逐标签取卡，
-    这点往返不算什么）。拼不全就如实写在输出里，不假装全量。
+    这点往返不算什么）。拼不全返回问题说明，不假装全量。
     """
     res = client.tool("tag_tree", {"limit": 2000})
     data = tool_data(res) or {}
@@ -92,7 +113,7 @@ def all_tags(client) -> list[str]:
             out.append(path)
     total = data.get("total")
     if total is None or len(out) >= int(total):
-        return out
+        return out, []
     print(f"  [标签树] total {total}，一次只回 {len(out)} 条（服务端封顶 1000），按顶层逐个拼")
     tops: list[str] = []
     for path in out:
@@ -102,14 +123,17 @@ def all_tags(client) -> list[str]:
     short = []
     for top in tops:
         sl = fetch_top(client, top)
-        if sl.error or sl.truncated:
-            short.append(top)
+        if sl.error:
+            short.append(f"{top}（取数失败：{sl.error}）")
+        elif sl.truncated:
+            short.append(f"{top}（返回 {len(sl.names)}/{sl.total}）")
         for n in sl.names:
             if n not in out:
                 out.append(n)
+    problems = ["标签树未取全：" + "、".join(short)] if short else []
     note = f"（{len(short)} 个顶层没拼全：{'、'.join(short)}，这是下界）" if short else ""
     print(f"  [标签树] 枚举自 {len(tops)} 个顶层、{len(out)} 个标签{note}")
-    return out
+    return out, problems
 
 
 def scan_tag_ids(client, tag: str, limit: int) -> tuple[list[str], str]:
@@ -212,10 +236,12 @@ def run(client, ids: list[str], tags: list[str], limit: int):
                 failed.append(f"标签 {tag}：{exc}")
     elif not ids:
         try:
-            tags = all_tags(client)
+            tags, tree_problems = all_tags(client)
         except FlomoError as exc:
             tags = []
+            tree_problems = []
             failed.append(f"标签树：{exc}")
+        truncated.extend(tree_problems)
         if not tags:
             failed.append("标签树为空或取不到，无法枚举（不做全量扫描）")
         scope = "翻页取尽" if limit <= 0 else f"最多取 {limit} 条"
@@ -291,34 +317,27 @@ def main(argv=None, client=None) -> int:
               "没报出来的不能当成干净：")
         for f in failed[:10]:
             print(f"  {f}")
-        return 2
-
-    if missing:
+    elif missing:
         # 「没返回」不等于「没问题」：这些 id 是检索接口给的，却取不回正文。
         # 要么卡已被删除/清空（无害），要么读数出了别的问题（有害）——本脚本不猜，
         # 一律按未完成处理，并点名，让下一个动作有落点。
         print(f"\n[未完成] {len(missing)} 张候选没取回正文，无法判定（退出码 2）：")
         for mid in missing[:20]:
             print(f"  {mid}")
-        return 2
-
-    if truncated:
-        print(f"\n[未完成] {len(truncated)} 个标签取数被截断，扫描**不完整**，"
+    elif truncated:
+        print(f"\n[未完成] {len(truncated)} 处取数被截断或标签枚举不完整，扫描**不完整**，"
               "未覆盖的卡不能当成干净（退出码 2）：")
         for item in truncated[:20]:
             print(f"  {item}")
-        return 2
 
+    code = 2 if (failed or missing or truncated) else (1 if hits else 0)
     if ns["json_out"]:
-        Path(ns["json_out"]).write_text(
-            json.dumps({"candidates": n_cand, "read": n_read,
-                        "missing": missing, "truncated": truncated, "hits": hits},
-                       ensure_ascii=False, indent=1) + "\n",
-            encoding="utf-8",
-        )
+        write_json(ns["json_out"], {
+            "candidates": n_cand, "read": n_read, "missing": missing,
+            "failed": failed, "truncated": truncated, "hits": hits,
+        })
         print(f"\n已写入 {ns['json_out']}")
-
-    return 1 if hits else 0
+    return code
 
 
 if __name__ == "__main__":

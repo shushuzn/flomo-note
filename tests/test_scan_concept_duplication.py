@@ -72,6 +72,36 @@ def run_cases():
     check("空字符串返回空串", D.normalize("") == "", D.normalize(""))
 
 
+def test_full_truncation_is_incomplete():
+    """--full 同日超单页未取尽时退出 2，JSON 记录截断，提示不再说「要全量请加 --full」。"""
+    day = "20" + "26-02-01"
+    rows = [{"id": f"z{i}", "tags": ["AI/RAG"], "created_at": day + " 10:00:00",
+             "content": "#AI/RAG\nRAG 检索\n\n正文"} for i in range(60)]
+
+    class SameDayClient:
+        def tool(self, name, args):
+            args = dict(args or {})
+            assert name == "memo_search", name
+            end = args.get("end_date") or "9999-12-31"
+            got = [m for m in rows if m["created_at"][:10] <= end]
+            got.sort(key=lambda m: m["created_at"], reverse=True)
+            return {"structuredContent": {"memos": got[:args.get("limit", 50)]}}
+
+    out = Path(tempfile.gettempdir()) / "q_dup_full_trunc.json"
+    buf, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+        code = D.main(["--tags", "AI/RAG", "--full", "--json", str(out)],
+                      client=SameDayClient())
+    data = json.loads(out.read_text(encoding="utf-8"))
+    check("--full 未取尽退出码 2", code == 2, code)
+    check("JSON 记录 mode/scanned/truncated_tags",
+          data.get("mode") == "full" and data.get("scanned") == 50
+          and data.get("truncated_tags") == ["AI/RAG"], data)
+    check("未取尽提示不冒充「要全量请加 --full」",
+          "未取尽" in err.getvalue() and "要全量请加 --full" not in err.getvalue(),
+          err.getvalue())
+
+
 def test_main_smoke():
     """main 必须能跑通：collect_memos 返回 (seen, failed, truncated) 三元组。
 
@@ -81,8 +111,8 @@ def test_main_smoke():
     class FakeClient:
         def tool(self, name, args):
             return {"structuredContent": {"memos": [
-                {"id": "a1", "content": "#AI/RAG\nRAG 检索\n\n正文"},
-                {"id": "a2", "content": "#AI/RAG\nRAG 检索（2024）\n\n正文"}]}}
+                {"id": "a1", "tags": ["AI/RAG"], "content": "#AI/RAG\nRAG 检索\n\n正文"},
+                {"id": "a2", "tags": ["AI/RAG"], "content": "#AI/RAG\nRAG 检索（2024）\n\n正文"}]}}
 
     out = Path(tempfile.gettempdir()) / "q_dup_test.json"
     buf = io.StringIO()
@@ -98,6 +128,7 @@ def test_main_smoke():
 
 if __name__ == "__main__":
     run_cases()
+    test_full_truncation_is_incomplete()
     test_main_smoke()
     print("---")
     ok = all(RESULTS)

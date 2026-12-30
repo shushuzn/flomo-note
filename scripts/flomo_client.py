@@ -572,21 +572,23 @@ class FlomoClient:
         # 而闸门一轮要连打十几次读，于是整轮卡在「取命中全文」这一步。读没有副作用，
         # 故对 5xx 退避重发（最多三次，间隔 1.5 秒、3 秒），把抖动挡在调用层。
         rate_retry_used = False
-        for attempt in range(3):
+        five_retries = 0
+        while True:
             try:
                 return self._post(payload, idempotent=True)
             except ServerRefusal as exc:
                 status = getattr(exc, "status", 0)
                 if status == 429 and not rate_retry_used:
                     # 只读查询幂等：429 是本地这一秒打太密，退避 1 秒后重试一次；
-                    # 写请求不走这条分支，绝不自动重发。
+                    # 写请求不走这条分支，绝不自动重发。429 的这次重试单独计数，
+                    # 不占 5xx 的三次尝试额度，避免「5xx,5xx,429」耗尽循环后漏掉重试。
                     rate_retry_used = True
                     time.sleep(1.0)
                     continue
-                if status not in (500, 502, 503, 504) or attempt == 2:
+                if status not in (500, 502, 503, 504) or five_retries >= 2:
                     raise
-                time.sleep(1.5 * (attempt + 1))
-        raise FlomoError("读请求三次均被服务端 5xx 拒绝")
+                time.sleep(1.5 * (five_retries + 1))
+                five_retries += 1
 
     def tools_list(self) -> Any:
         """列出云端 MCP 暴露的全部工具（协议层元信息，不读任何卡片数据）。

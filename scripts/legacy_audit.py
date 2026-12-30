@@ -269,8 +269,14 @@ def safe_fix(content: str) -> tuple[str, list[str]]:
     return fixed, changes
 
 
-def _apply_fix(client: FlomoClient, memo_id: str, fixed: str) -> tuple[bool, str]:
-    """写入一张已通过 safe_fix 的卡，并立即回读逐字验收；写请求只发一次。"""
+def _apply_fix(client: FlomoClient, memo_id: str, expected: str,
+               fixed: str) -> tuple[bool, str]:
+    """写前重读确认正文未变，写入后立即回读逐字验收；写请求只发一次。"""
+    current = _fetch_all(client, [memo_id])
+    if memo_id not in current:
+        return False, "写前重读取不到全文"
+    if current[memo_id] != expected:
+        return False, "正文已变化，未写入"
     result = client.tool("memo_update", {"id": memo_id, "content": fixed})
     got_id = str((tool_data_or_none(result) or {}).get("id") or "")
     if got_id != memo_id:
@@ -455,17 +461,19 @@ def main(argv: list[str] | None = None, client=None) -> int:
             diff = list(difflib.unified_diff(
                 before.splitlines(), fixed.splitlines(),
                 fromfile="改前", tofile="修复后", lineterm="", n=0))
-            for line in diff[2:22]:
+            shown = diff[2:22]
+            for line in shown:
                 print(f"      {line}")
-            if len(diff) > 22:
-                print(f"      …另有 {len(diff) - 22} 行差异")
+            remaining = len(diff) - 2 - len(shown)
+            if remaining > 0:
+                print(f"      …另有 {remaining} 行差异")
         if not fix_rows:
             print("   （没有符合安全规则的机械修复项）")
 
     apply_failed = 0
     if ns["fix_apply"]:
-        for mid, concept, _before, fixed, _changes in fix_rows:
-            ok, why = _apply_fix(client, mid, fixed)
+        for mid, concept, before, fixed, _changes in fix_rows:
+            ok, why = _apply_fix(client, mid, before, fixed)
             if ok:
                 full[mid] = fixed
                 print(f"[已修复] {mid} | {concept}")

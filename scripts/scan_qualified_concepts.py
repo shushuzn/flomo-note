@@ -15,7 +15,7 @@
 
 退出码：
   0  扫完，所有标签簇取数成功
-  2  参数写错 / 标签文件不存在 / 有标签簇取数失败（样本缩水，占比不能当全库结论）
+  2  参数写错 / 标签文件不存在 / 有标签簇取数失败 / --full 有簇未取尽
 """
 import json
 import re
@@ -24,8 +24,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cli_util import Opt, UsageError, cli_entry, parse_options
-from flomo_client import FlomoClient, FlomoError, _result_memos
-from memo_util import memo_signature, slice_qualifiers
+from flomo_client import FlomoClient, FlomoError, search_memos_paged
+from memo_util import memo_has_tag, memo_signature, slice_qualifiers
 
 # 切片识别**走 memo_util.slice_qualifiers**（与质检拦截 5.8 同源）：
 # 两侧各写一套正则时，改一侧会让另一侧静默失配——而失配只表现为「统计数字对不上」，
@@ -93,19 +93,6 @@ def resolve_tags(raw):
     return tags or list(DEFAULT_TAGS)
 
 
-def _page(c, tag, limit, end_date=""):
-    """取一页。`end_date` 是日期游标（服务端不接受 offset，只能按时间往回翻）。"""
-    params = {"tag": tag, "limit": limit}
-    if end_date:
-        params["end_date"] = end_date
-    return list(_result_memos(c.tool("memo_search", params)))
-
-
-def _day(m):
-    s = (m.get("created_at") or "")[:10]
-    return s if re.match(r"^\d{4}-\d{2}-\d{2}$", s) else ""
-
-
 def collect_memos(c, tags, limit=50, full=False):
     """按标签簇取卡并按 id 去重。tag 须给完整路径（裸二级名查不到）。
 
@@ -114,47 +101,24 @@ def collect_memos(c, tags, limit=50, full=False):
     看起来是「库里只有三成卡带切片」，实际可能是「有三簇根本没取到」。样本量
     偏小但输出正常，正是取证脚本最不该犯的错。
 
-    `full=True` 时按日期游标往回翻页，直到取尽：服务端 `memo_search` 只认 `limit`
-    （上限 50）**不认 offset**，不翻页的话大簇的「0 张不合格」只覆盖最新 50 张，而
-    结论往往被读成「这一簇已经干净了」。同一天卡片数超过 limit 时日期游标无法前进，
-    此时记进 `truncated`（取不尽 ≠ 取尽后没问题）。
+    取数与翻页统一走 `search_memos_paged`，并按卡片 `tags` 精确过滤服务端的前缀 /
+    模糊命中。`full=True` 时取尽（忽略 --limit 的抽样上限）；`full=False` 达到
+    `limit` 即停。无论哪种模式，`stop_reason != "exhausted"` 都记进 `truncated`：
+    抽样模式本来就只看样本，`--full` 出现截断则调用方必须按扫描不完整处理。
     """
     seen, failed, truncated = {}, [], []
     for t in tags:
         try:
-            mine: dict[str, dict] = {}
-            end_date = ""
-            page = _page(c, t, limit)
-            while True:
-                for m in page:
-                    mid = m.get("id")
-                    if mid and mid not in mine:
-                        mine[mid] = m
-                        seen.setdefault(mid, m)
-                if not full:
-                    if len(page) >= limit:
-                        truncated.append(t)
-                    break
-                if len(page) < limit:
-                    break
-                oldest = min((_day(m) for m in page if _day(m)), default="")
-                if not oldest or oldest == end_date:
-                    truncated.append(t)
-                    break
-                nxt = _page(c, t, limit, oldest)
-                fresh = [m for m in nxt if m.get("id") and m["id"] not in mine]
-                for m in fresh:
-                    mine[m["id"]] = m
-                    seen.setdefault(m["id"], m)
-                # 末页不足 limit 就是取到头了：日期游标是含该日的，最后一页必然重复
-                # 上一页边界日的卡片，此时「没有新 id」是正常收尾，不是取不尽。
-                if len(nxt) < limit:
-                    break
-                if not fresh:
-                    truncated.append(t)
-                    break
-                end_date = oldest
-                page = nxt
+            page = search_memos_paged(
+                c, {"tag": t}, None if full else limit,
+                accept=lambda m, _t=t: memo_has_tag(m, _t),
+            )
+            for m in page.memos:
+                mid = m.get("id")
+                if mid and mid not in seen:
+                    seen[mid] = m
+            if page.stop_reason != "exhausted":
+                truncated.append(t)
         except Exception as e:  # noqa: BLE001 — 单标签失败只警告不中断，扫全量比单条可靠更重要
             print(f"[warn] 标签 {t!r} 失败：{e}", file=sys.stderr)
             failed.append(t)
@@ -184,8 +148,10 @@ def main(argv=None, client=None):
     seen, failed, truncated = collect_memos(c, tags, ns["limit"], full=ns["full"])
     ok_tags = len(tags) - len(failed)
     if ns["full"]:
+        scope = ("已按日期翻页取尽" if not truncated
+                 else f"有 {len(truncated)} 个簇未取尽")
         print(f"[scan] 已扫 {len(seen)} 张 / 共 {len(seen)} 张"
-              f"（{ok_tags}/{len(tags)} 个标签簇取数成功；--full 已按日期翻页取尽）",
+              f"（{ok_tags}/{len(tags)} 个标签簇取数成功；--full {scope}）",
               file=sys.stderr)
     else:
         print(f"[scan] 取回卡片 {len(seen)} 张（{ok_tags}/{len(tags)} 个标签簇取数成功）",
@@ -230,9 +196,8 @@ def main(argv=None, client=None):
         ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[out] {out}")
 
-    # 有簇取数失败 = 样本缩水，占比不能当全库结论：按「扫描不完整」非 0 退出，
-    # 而不是打印一份看起来正常的报告。
-    return 2 if failed else 0
+    # 有簇取数失败 = 样本缩水；--full 有簇未取尽 = 声称取尽却缺卡，都不能当全库结论。
+    return 2 if (failed or (ns["full"] and truncated)) else 0
 
 if __name__ == "__main__":
     sys.exit(cli_entry(main, errors=(FlomoError, UsageError)))

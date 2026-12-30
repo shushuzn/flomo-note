@@ -29,6 +29,11 @@
 - `legacy_audit` 任职动作正则排除「主任 / 责任」等词中的「任」：此前所有带「主任」的职务卡都会被误判成事件名，补回归用例。
 
 ## [未发布]
+- `flomo_client` 读请求的 429 单次退避重试与 5xx 三次尝试分开计数（`5xx, 5xx, 429` 不再耗尽循环漏掉 429 重试或误报 5xx 错误），补回归用例。
+- `scan_rule_lines` 改为默认按日期游标翻页取尽（`--limit 0`，支持显式上限）并按卡片 tags 精确过滤；标签树枚举不完整、达到 `--limit` 未取尽或同日游标无法前进时写入 `truncated/failed` 并退出码 2，`--json` 始终落盘且包含完整性问题字段。
+- `scan_truncated` 顶层标签树补全失败或截断计入扫描不完整（不再判干净），`--json` 改为原子写入且失败/缺失/截断分支同样落盘（补充 `failed` 字段）。
+- `scan_qualified_concepts` / `scan_concept_duplication` 取数改走 `search_memos_paged` 并按卡片 tags 精确过滤；`--full` 未取尽时退出码 2、修正「已按日期翻页取尽」提示，`scan_concept_duplication` JSON 补 `mode/scanned/truncated_tags`。
+- `legacy_audit --fix-apply` 每张写前重读目标卡，正文与预览时不一致则跳过不写；预览差异剩余行数按实际展示条数计算。
 - `publish` 命令行新增 `--anchor-id`：透传给闸门 `sop_gate --anchor-id`（覆盖更新时默认沿用 `--update-id`，两者冲突直接拒绝且不跑闸门），不再报未知参数；`lost_points` 除逐句候选外同时保留新要点整条正文候选，多分号长要点追加事实不再被拆碎误报整条消失，真删改仍拦截。
 - `legacy_audit` 新增 `--auto-page`：配合 `--tag` 按 `--limit` 自动按日期游标续扫到穷尽，不再手工抄 `--end-date`；同日卡片超单页游标卡死时仍标 `[截断]` 退出 2。新增存量格式安全修复：`--fix-preview` 只读预览可机械修复项（补「要点：」引导行、拆分粘连要点、删除加粗/斜体/删除线/反引号/水平分隔线/裸状态行），`--fix-apply --confirm-fix` 才写云并逐张回读验收，修后新增或未减少 ERR 的改动整体回退，语义项不碰。
 - `flomo_client` 读工具遇 HTTP 429 自动退避 1 秒重试一次（仍失败才报 `RateLimited`）；写工具遇到 429 照旧不自动重发，避免重复写云。

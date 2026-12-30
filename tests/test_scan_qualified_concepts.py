@@ -16,10 +16,13 @@
 
 COVERS = ("scan_qualified_concepts",)
 
+import contextlib
 import importlib.util
+import io
 import json
 import sys
 import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent / "scripts"
@@ -41,9 +44,10 @@ def check(label, cond, actual=None):
 class FakeClient:
     """按标签返回预设卡；标签带 `boom` 字样时抛错，用来验证失败簇的处理。"""
 
-    def __init__(self, by_tag):
+    def __init__(self, by_tag, stamp_tag=True):
         self.by_tag = by_tag
         self.asked = []
+        self.stamp_tag = stamp_tag
 
     def tool(self, name, args):
         tag = args.get("tag")
@@ -51,6 +55,8 @@ class FakeClient:
         if "boom" in tag:
             raise RuntimeError("模拟云端失败")
         memos = self.by_tag.get(tag, [])
+        if self.stamp_tag and tag:
+            memos = [dict(m, tags=[tag]) for m in memos]
         return {"structuredContent": {"memos": memos}}
 
 
@@ -110,11 +116,18 @@ def run_cases():
     check("一簇失败不影响其余取回", sorted(seen2) == ["m1", "m2"], sorted(seen2))
     check("失败簇被计数报出（不许静默缩样本）", failed2 == ["AI/boom"], failed2)
 
-    # 命中数等于 limit = 服务端截断，分母缩水必须报出（与取数失败同属完整性问题）
-    big = {"AI/RAG": [{"id": f"b{i}", "content": card} for i in range(3)]}
+    # 实际命中数超过 limit：抽样被 limit 截住，分母缩水必须报出
+    big = {"AI/RAG": [{"id": f"b{i}", "content": card} for i in range(5)]}
     c3 = FakeClient(big)
     _s3, _f3, tr3 = Q.collect_memos(c3, ["AI/RAG"], limit=3)
-    check("命中数达到 limit 的簇被标为截断", tr3 == ["AI/RAG"], tr3)
+    check("超过 limit 被截住时标为截断", tr3 == ["AI/RAG"], tr3)
+
+    # 服务端前缀/模糊返回的非本标签卡，按 tags 精确剔除
+    wrong = {"id": "w1", "content": "#AI/RAGX\n假概念\n\n正文", "tags": ["AI/RAGX"]}
+    right = {"id": "r1", "content": "#AI/RAG\n真概念\n\n正文", "tags": ["AI/RAG"]}
+    c4 = FakeClient({"AI/RAG": [wrong, right]}, stamp_tag=False)
+    seen4, _f4, _tr4 = Q.collect_memos(c4, ["AI/RAG"])
+    check("模糊命中的非本标签卡被精确过滤", sorted(seen4) == ["r1"], sorted(seen4))
 
 
 
@@ -136,7 +149,7 @@ class DatedClient:
         end = args.get("end_date") or "9999-12-31"
         limit = args.get("limit", 50)
         rows = [m for m in self.memos
-                if tag in (m.get("content", "").splitlines() or [""])[0]
+                if tag in (m.get("tags") or [])
                 and (m.get("created_at") or "")[:10] <= end]
         rows.sort(key=lambda m: m.get("created_at", ""), reverse=True)
         return {"structuredContent": {"memos": rows[:limit]}}
@@ -152,21 +165,42 @@ def run_full_scan_cases():
     made = []
     for i in range(7):
         made.append({"id": f"d{i}", "created_at": f"{_DAY_PREFIX}{i + 1}T10:00:00",
-                     "content": f"#AI/RAG\n概念{i}\n\n正文"})
+                     "tags": ["AI/RAG"], "content": f"#AI/RAG\n概念{i}\n\n正文"})
     c = DatedClient(made)
     seen, _failed, truncated = Q.collect_memos(c, ["AI/RAG"], limit=3, full=True)
     check("--full：日期游标翻页取尽 7 张", sorted(seen) == [f"d{i}" for i in range(7)],
           sorted(seen))
     check("--full：取尽时不算截断", truncated == [], truncated)
-    check("--full：翻页确实带上了 end_date",
-          any("end_date" in a for a in c.calls[1:]), c.calls)
+    check("--full：按服务端单页上限请求",
+          all(a.get("limit") == 50 for a in c.calls), c.calls)
 
-    # 同一天卡片数超过 limit：游标停在同一天翻不动，必须报「未取尽」而不是静默不全
+    many = [{"id": f"m{i}", "tags": ["AI/RAG"],
+             "created_at": (datetime(2026, 1, 1) + timedelta(days=i)).strftime("%Y-%m-%d")
+             + "T10:00:00", "content": f"#AI/RAG\n概念{i}\n\n正文"} for i in range(60)]
+    c_many = DatedClient(many)
+    seen_many, _failed_many, tr_many = Q.collect_memos(c_many, ["AI/RAG"], limit=3, full=True)
+    check("--full：超过单页 50 张时按日期游标翻页取尽",
+          len(seen_many) == 60 and tr_many == []
+          and any("end_date" in a for a in c_many.calls[1:]), c_many.calls)
+
+    # 同一天卡片数超过单页 50：游标停在同一天翻不动，必须报「未取尽」而不是静默不全
     same_day = [{"id": f"s{i}", "created_at": f"{_SAME_DAY}T10:00:00",
-                 "content": "#AI/RAG\n概念\n\n正文"} for i in range(5)]
+                 "tags": ["AI/RAG"], "content": "#AI/RAG\n概念\n\n正文"}
+                for i in range(60)]
     c2 = DatedClient(same_day)
     _seen2, _failed2, tr2 = Q.collect_memos(c2, ["AI/RAG"], limit=3, full=True)
-    check("--full：同一天超上限时报未取尽", tr2 == ["AI/RAG"], tr2)
+    check("--full：同一天超单页上限时报未取尽", tr2 == ["AI/RAG"], tr2)
+
+    # --full 未取尽必须退出 2，且 stderr 不得再声称「已按日期翻页取尽」
+    out2, err2 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err2):
+        code2 = Q.main(["--tags", "AI/RAG", "--full", "--json",
+                        str(Path(tempfile.gettempdir()) / "q_scan_full_trunc.json")],
+                       client=DatedClient(same_day))
+    check("--full 未取尽退出码 2 且不谎称取尽",
+          code2 == 2 and "未取尽" in err2.getvalue()
+          and "已按日期翻页取尽" not in err2.getvalue(),
+          (code2, err2.getvalue()[-200:]))
 
     # JSON 落盘带上模式与失败/截断簇，下一轮可直接对照
     out = Path(tempfile.gettempdir()) / "q_scan_full_test.json"

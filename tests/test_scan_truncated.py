@@ -201,6 +201,47 @@ def test_all_tags_path():
           [c[1] for c in client.calls if c[0] == "memo_search"])
 
 
+def test_json_written_when_incomplete():
+    """扫描不完整时 --json 也必须落盘，并带上失败/缺失原因，不能只留旧文件。"""
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        p = tmp / "incomplete.json"
+        client = FakeClient(search={"A/甲": [card("A", "某概念")]}, fail_on="memo_batch_get")
+        code, _out = run(["--tags", "A/甲", "--json", str(p)], client)
+        data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+        check("不完整时 --json 仍落盘", p.exists(), p)
+        check("JSON 记录 failed 与 missing",
+              code == 2 and bool(data.get("failed")) and data.get("missing") == ["A"],
+              (code, data))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_tag_tree_incomplete_is_not_clean():
+    """顶层补全被截断时枚举只是下界，必须计入不完整并退出 2，不能判干净。"""
+    class TreeTruncatedClient(FakeClient):
+        def tool(self, name, args=None):
+            args = dict(args or {})
+            self.calls.append((name, args))
+            if name == "tag_tree":
+                prefix = args.get("prefix") or ""
+                if not prefix:
+                    return {"structuredContent": {"tags": ["A/甲", "B/乙"], "total": 3}}
+                if prefix == "A":
+                    return {"structuredContent": {"tags": ["A/甲"], "total": 1}}
+                return {"structuredContent": {"tags": ["B/乙"], "total": 2}}
+            if name == "memo_search":
+                tag = args.get("tag", "")
+                return {"structuredContent": {"memos": [card("A", "概念A", tags=("A/甲",))]}}                     if tag == "A/甲" else {"structuredContent": {"memos": []}}
+            return super().tool(name, args)
+
+    client = TreeTruncatedClient(batch={"A": card("A", "概念A", tags=("A/甲",))})
+    code, out = run([], client)
+    check("标签树补全截断 → 退出码 2", code == 2, code)
+    check("标签树补全截断不判干净", "标签树未取全" in out and "[干净]" not in out,
+          out[-300:])
+
+
 def test_marker_forms():
     check("半角括号 + 省略号上下文", ST.find_truncation("甲\n" + MARK + "\n乙") == ["[此处省略419字]"])
     check("全角括号与空格", ST.find_truncation("［此处省略 12 字］") == ["［此处省略 12 字］"])
@@ -327,6 +368,8 @@ def main():
     test_all_tags_path()
     test_marker_forms()
     test_json_output()
+    test_json_written_when_incomplete()
+    test_tag_tree_incomplete_is_not_clean()
     test_default_limit_pages_all()
     test_stalled_tag_is_incomplete()
     test_explicit_limit_truncation_is_incomplete()

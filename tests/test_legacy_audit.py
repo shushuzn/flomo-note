@@ -362,7 +362,29 @@ def test_fix_preview_and_apply_cases():
            and "未确认 id" in err4.getvalue())
     print(("PASS" if ok4 else "FAIL") + "  修复写响应缺 id 报失败不重发"
           + ("" if ok4 else f"  <- rc={rc4}, updates={c4.updates}, err={err4.getvalue()[:200]}"))
-    return ok1 and ok2 and ok3 and ok4
+
+    class ChangingFixClient(FixClient):
+        def __init__(self, content):
+            super().__init__(content)
+            self.reads = 0
+
+        def tool(self, name, args=None):
+            if name == "memo_batch_get":
+                self.reads += 1
+                if self.reads == 2:
+                    self.rows["A"] = ("#AI/测试\n某对象\n\n要点：\n"
+                                      "- 新内容：已在别处更新过的足够长内容\n")
+            return super().tool(name, args)
+
+    c5 = ChangingFixClient(dirty)
+    out5, err5 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out5), contextlib.redirect_stderr(err5):
+        rc5 = legacy_audit.main(["--ids", "A", "--fix-apply", "--confirm-fix"], client=c5)
+    ok5 = (rc5 == 1 and c5.updates == [] and "[失败] A" in err5.getvalue()
+           and "正文已变化" in err5.getvalue())
+    print(("PASS" if ok5 else "FAIL") + "  写前重读发现正文已变化即跳过不覆盖"
+          + ("" if ok5 else f"  <- rc={rc5}, updates={c5.updates}, err={err5.getvalue()[:240]}"))
+    return ok1 and ok2 and ok3 and ok4 and ok5
 
 
 def run_case(name, content, want):
