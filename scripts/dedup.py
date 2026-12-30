@@ -27,6 +27,7 @@
 """
 from __future__ import annotations
 
+import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -111,11 +112,80 @@ def brief_line(memo: dict) -> str:
     )
 
 
-def collect(memos: list[dict], seen: list[str]) -> None:
+def collect(memos: list[dict], seen: list[str], snapshots: dict[str, dict]) -> None:
     for m in memos:
         mid = m.get("id")
-        if mid and mid not in seen:
-            seen.append(mid)
+        if mid:
+            snapshots.setdefault(mid, m)
+            if mid not in seen:
+                seen.append(mid)
+
+
+def _norm_key(text: object) -> str:
+    """概念名/标签归一化：去空白与常见分隔符后小写，用于同签名聚合。"""
+    return re.sub(r"[\s·•\-—_:：()（）\[\]【】/]+", "", str(text or "").casefold())
+
+
+def _card_tags(memo: dict) -> tuple[str, ...]:
+    raw = memo.get("tags") or []
+    parts = raw if isinstance(raw, list) else str(raw).replace(",", " ").split()
+    return tuple(sorted(str(t).strip().lstrip("#") for t in parts if str(t).strip()))
+
+
+def aggregate_candidates(seen: list[str], snapshots: dict[str, dict],
+                         keywords: list[str] | None = None, tag: str = ""
+                         ) -> tuple[list[str], list[tuple[str, list[str]]], list[list[str]]]:
+    """先按概念签名与标签聚合候选，再按相关性排全文读取顺序。
+
+    - 同概念签名 + 同标签的卡归为一组，组内保留检索出现顺序；
+    - 有查询词/标签时，概念精确命中 > 概念包含查询词 > 标签命中 > 其他；
+    - 取全文按「每组先取代表」轮转，避免同组多卡挤占 --max-full 名额。
+    返回 (排序后的 id, [(概念, id 列表)], 多卡组列表)。
+    """
+    kws = [_norm_key(k) for k in (keywords or []) if _norm_key(k)]
+    tag_key = _norm_key(tag)
+    groups: dict[tuple[str, tuple[str, ...]], list[str]] = {}
+    order: list[tuple[str, tuple[str, ...]]] = []
+    scores: dict[str, int] = {}
+    for mid in seen:
+        memo = snapshots.get(mid) or {}
+        concept = _norm_key(concept_of(memo.get("content")))
+        tags = _card_tags(memo)
+        key = (concept or f"id:{mid}", tags)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(mid)
+        score = 0
+        if concept:
+            for kw in kws:
+                if concept == kw:
+                    score = max(score, 4)
+                elif kw and (kw in concept or concept in kw):
+                    score = max(score, 3)
+            if tag_key and tag_key in _norm_key(" ".join(tags)):
+                score = max(score, 2)
+        scores[mid] = score
+    first_pos = {mid: i for i, mid in enumerate(seen)}
+    infos: list[tuple[int, int, tuple[str, tuple[str, ...]], list[str]]] = []
+    for key in order:
+        ids = groups[key]
+        infos.append((max(scores.get(i, 0) for i in ids),
+                      min(first_pos[i] for i in ids), key, ids))
+    infos.sort(key=lambda item: (-item[0], item[1]))
+    ranked: list[str] = []
+    max_len = max((len(item[3]) for item in infos), default=0)
+    for depth in range(max_len):
+        for _score, _first, _key, ids in infos:
+            if depth < len(ids):
+                ranked.append(ids[depth])
+    summary: list[tuple[str, list[str]]] = []
+    for _score, _first, key, ids in infos:
+        memo = snapshots.get(ids[0]) or {}
+        label = concept_of(memo.get("content")) if memo else key[0]
+        summary.append((label, ids))
+    multi = [ids for _label, ids in summary if len(ids) > 1]
+    return ranked, summary, multi
 
 
 def search_one(client: FlomoClient, label: str, args: dict) -> list[dict]:
@@ -212,6 +282,7 @@ def main(argv: list[str] | None = None, client=None) -> int:
 
     seen: list[str] = []
     fetched: list[str] = []
+    snapshots: dict[str, dict] = {}
     explicit = split_keywords(ids_raw)
     try:
         if explicit:
@@ -227,7 +298,7 @@ def main(argv: list[str] | None = None, client=None) -> int:
                 print("   （无命中）")
             for m in memos:
                 print("   " + brief_line(m))
-            collect(memos, seen)
+            collect(memos, seen, snapshots)
         if keywords_raw or tag:
             keywords = split_keywords(keywords_raw)
             total = len(keywords) + (1 if tag else 0)
@@ -237,13 +308,13 @@ def main(argv: list[str] | None = None, client=None) -> int:
                 memos = search_one(
                     client, f"关键词 {idx}/{total}：{kw}", {"keywords": kw, "limit": limit}
                 )
-                collect(memos, seen)
+                collect(memos, seen, snapshots)
             if tag:
                 idx += 1
                 memos = search_one(
                     client, f"标签 {idx}/{total}：{tag}", {"tag": tag, "limit": limit}
                 )
-                collect(memos, seen)
+                collect(memos, seen, snapshots)
     except ServerRefusal as exc:
         # 服务端明确拒绝（含限额类）：换关键词、换通道、原地重试都不会改变结果，
         # 所以整轮就停在这里。**必须显式说停**——此前这句只写「未完成」，
@@ -257,6 +328,16 @@ def main(argv: list[str] | None = None, client=None) -> int:
         return 1
 
     rest = [i for i in seen if i not in fetched]
+    if rest:
+        rest, groups, multi = aggregate_candidates(
+            rest, snapshots, split_keywords(keywords_raw), tag)
+        multi_note = f"，同签名多卡 {len(multi)} 组" if multi else ""
+        print(f"\n── 候选聚合（概念签名 + 标签）：{len(rest)} 张 → {len(groups)} 组{multi_note}")
+        for ids in multi[:10]:
+            memo = snapshots.get(ids[0]) or {}
+            tags = _card_tags(memo)
+            print(f"   [{len(ids)} 张] {concept_of(memo.get('content'))} | "
+                  f"{', '.join(tags)} | {', '.join(ids)}")
     if full:
         try:
             fetch_full(client, rest, max_full)

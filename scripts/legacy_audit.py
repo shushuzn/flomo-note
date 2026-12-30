@@ -23,6 +23,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+import round_ledger  # noqa: E402
 import validate_memo  # noqa: E402
 from cli_util import Opt, UsageError, cli_entry, force_utf8, parse_options  # noqa: E402
 from flomo_client import (  # noqa: E402
@@ -38,6 +39,8 @@ _OPTS = [
     Opt("--tag", "tag", default="", hint="按标签体检一簇存量卡"),
     Opt("--ids", "ids_raw", default="", hint="；多个 id 请用逗号在一次里给全"),
     Opt("--limit", "limit", "int", low=1, default=100),
+    Opt("--current", "current_raw", default="",
+        hint="本轮卡 id（逗号分隔）；默认取最近一次建卡关账的 id"),
 ]
 
 # 任职动作词：概念名写成「某人任某职」「某职由某接任」，描述的是那一次人事动作，
@@ -116,6 +119,36 @@ def audit_one(content: str) -> list[str]:
     return reasons
 
 
+GROUP_ORDER = ("本轮卡", "存量事件名", "存量人名", "存量格式")
+
+
+def classify_findings(ids: list[str], contents: dict[str, str],
+                      current_ids: list[str] | None = None) -> dict[str, list[tuple[str, str, list[str]]]]:
+    """把待修卡分层：本轮卡 / 存量事件名 / 存量人名 / 存量格式。
+
+    `contents` 只放取到全文的卡；取不到的卡不在这里分类，由调用方单独报。
+    """
+    current = set(current_ids or [])
+    groups: dict[str, list[tuple[str, str, list[str]]]] = {k: [] for k in GROUP_ORDER}
+    for mid in ids:
+        content = contents.get(mid)
+        if content is None:
+            continue
+        reasons = audit_one(content)
+        if not reasons:
+            continue
+        if mid in current:
+            key = "本轮卡"
+        elif any(r.startswith("事件名:") for r in reasons):
+            key = "存量事件名"
+        elif any(r.startswith("人名题:") for r in reasons):
+            key = "存量人名"
+        else:
+            key = "存量格式"
+        groups[key].append((mid, _concept(content), reasons))
+    return groups
+
+
 def main(argv: list[str] | None = None, client=None) -> int:
     force_utf8()
     args = list(sys.argv[1:] if argv is None else argv)
@@ -148,20 +181,29 @@ def main(argv: list[str] | None = None, client=None) -> int:
                 ids.append(mid)
 
     full = _fetch_all(client, ids)
-    bad = 0
     for mid in ids:
-        content = full.get(mid)
-        if content is None:
+        if mid not in full:
             print(f"   {mid} | 取不到全文，跳过")
+    current_ids = [x.strip() for x in ns["current_raw"].split(",") if x.strip()]
+    if not current_ids:
+        current_ids = round_ledger.latest_published_ids()
+    groups = classify_findings(ids, full, current_ids)
+    bad = sum(len(v) for v in groups.values())
+    if bad:
+        summary = " / ".join(f"{k} {len(groups[k])}" for k in GROUP_ORDER if groups[k])
+        print(f"[分层] {summary}")
+    for key in GROUP_ORDER:
+        rows = groups[key]
+        if not rows:
             continue
-        reasons = audit_one(content)
-        if not reasons:
-            continue
-        bad += 1
-        print(f"   {mid} | {_concept(content)}")
-        for r in reasons:
-            print(f"      - {r}")
-    print(f"[批量] 体检 {len(ids)} 张，待修 {bad} 张")
+        print(f"\n── {key}（{len(rows)} 张）")
+        for mid, concept, reasons in rows:
+            print(f"   {mid} | {concept}")
+            for r in reasons:
+                print(f"      - {r}")
+    print(f"[批量] 体检 {len(ids)} 张，待修 {bad} 张"
+          + ("（" + " / ".join(f"{k} {len(groups[k])}" for k in GROUP_ORDER if groups[k]) + "）"
+             if bad else ""))
     return 1 if bad else 0
 
 

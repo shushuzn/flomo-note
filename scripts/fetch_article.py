@@ -33,6 +33,7 @@
   python scripts/fetch_article.py <url> --via direct        # 强制直连（绕开环境代理）
   python scripts/fetch_article.py <url> --via proxy         # 强制走环境代理（不回落）
   python scripts/fetch_article.py <url> --print          # 额外把正文打到 stdout（短文用）
+  python scripts/fetch_article.py --resume-backlog        # 按跨轮待建清单继续上一轮素材
 
 退出码：
   0  抽取成功（已写文件）
@@ -72,6 +73,7 @@ _OPTS = [
     Opt("--no-ledger", "no_ledger", "flag"),
     Opt("--from-file", "from_file", default=None),
     Opt("--slug", "slug", default=""),
+    Opt("--resume-backlog", "resume_backlog", "flag"),
 ]
 
 # 站内专用抽取器。
@@ -622,6 +624,12 @@ def _via_server(url: str, timeout: float, why: str) -> tuple[str, str, str]:
     return text, ctype, f"{channel}（本机{why}）"
 
 
+def _print_backlog_reminder() -> None:
+    msg = round_ledger.backlog_block_message()
+    if msg:
+        print(msg)
+
+
 def ingest_paste(src: Path, ns: dict) -> int:
     """把已粘贴的全文落成标准抓取产物。
 
@@ -669,6 +677,10 @@ def ingest_paste(src: Path, ns: dict) -> int:
         round_ledger.open_round(key, str(out))
         print(f"[关账] 本轮已开账：建卡或退出后跑 exit_confirm.py --url {key} 关闭，"
               "否则下次抓取被拦")
+        if ns.get("resume_name"):
+            print(f"[续作] 本轮继续待建对象：{ns['resume_name']}——"
+                  f"关账时加 --done \"{ns['resume_name']}\"")
+        _print_backlog_reminder()
     print(f"[下一步] 读回全文：Read {out}（流程第 1 步纪律，未读回不得提炼）")
     if ns["echo"]:
         print("--- 正文 ---")
@@ -706,6 +718,32 @@ def main(argv: list[str] | None = None) -> int:
     # URL 是位置参数，选项可在它前后（旧实现把 args[0] 直接当 URL，
     # `--out p.html <url>` 会把 `--out` 当链接、报「不是 http(s) 链接：--out」）。
     ns, pos = parse_options(args, _OPTS, positional_ok=True)
+    resume_name = ""
+    if ns["resume_backlog"]:
+        if pos or ns["from_file"]:
+            raise UsageError("--resume-backlog 与位置参数 URL / --from-file 只能给一个")
+        item = round_ledger.next_backlog()
+        if item is None:
+            print("[待建] 跨轮待建清单为空，没有可续作的对象")
+            return 0
+        resume_name = item["name"]
+        src = item.get("url") or ""
+        print(f"[续作] 待建对象：{resume_name}（来源：{src or '未记'}）")
+        if src.startswith("paste://"):
+            article = item.get("article") or ""
+            if not article or not Path(article).exists():
+                print(f"[失败] 原粘贴正文不存在：{article or '（未记路径）'}——"
+                      "无法按原素材续作，请重新提供原文", file=sys.stderr)
+                return 1
+            ns["from_file"] = article
+            ns["slug"] = src[len("paste://"):] or ns["slug"]
+            ns["resume_name"] = resume_name
+        elif src.startswith(("http://", "https://")):
+            pos = [src]
+        else:
+            print(f"[失败] 待建对象「{resume_name}」没有可用的来源："
+                  f"{src or '（未记来源）'}", file=sys.stderr)
+            return 1
     if ns["from_file"]:
         # 粘贴全文与网页抓取是两条入口，同时给会让人以为「抓了又贴了」，判不清以哪份为准
         if pos:
@@ -840,6 +878,9 @@ def main(argv: list[str] | None = None) -> int:
     if ledger_on:
         round_ledger.open_round(original_url, str(out))
         print("[关账] 本轮已开账：建卡或退出后跑 exit_confirm.py --url 关闭，否则下次抓取被拦")
+        if resume_name:
+            print(f"[续作] 本轮继续待建对象：{resume_name}——关账时加 --done \"{resume_name}\"")
+        _print_backlog_reminder()
     print(f"[下一步] 读回全文：Read {out}（流程第 1 步纪律，未读回不得提炼）")
     if echo:
         print("--- 正文 ---")

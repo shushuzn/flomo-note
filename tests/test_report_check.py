@@ -358,6 +358,19 @@ def _run_all() -> int:
     rc = _run_emit(good.replace("实测 444 字", "实测 445 字"), emit2)
     check("校验不过时不留定稿", rc == 1 and not emit2.exists(), f"退出码 {rc}")
 
+    # 11. 本地预检：不读账本/云端，提前拦住句长、PS 与格式问题
+    import report_check as _rcpre
+    _pre = ("建了 1 张卡。\n\n新建：\n\n"
+            "- 蓝图（Blueprints）：引擎里搭逻辑的节点图。"
+            "MjY0MTIzNTAw，#产业/游戏，实测 444 字\n\nPS：值得留意的是边界。")
+    rc = _rcpre.main(["--preflight", "--text", _pre])
+    check("预检：格式与字数合规放行", rc == 0, f"退出码 {rc}")
+    rc = _rcpre.main(["--preflight", "--text", _pre.replace(
+        "引擎里搭逻辑的节点图。", "这" * 41)])
+    check("预检：单卡一句话超 40 字被拦", rc == 1, f"退出码 {rc}")
+    rc = _rcpre.main(["--preflight", "--text", _pre + "\n\nPS：" + "这" * 60])
+    check("预检：PS 超 60 字被拦", rc == 1, f"退出码 {rc}")
+
     print(f"\n{sum(RESULTS)}/{len(RESULTS)} 通过")
     return 0 if all(RESULTS) else 1
 

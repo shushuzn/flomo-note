@@ -466,6 +466,33 @@ def test_from_file_entry():
               err.getvalue())
 
 
+def test_resume_backlog_entry():
+    """待建清单续作入口：--resume-backlog 按原粘贴素材重新开账并点名待建对象。"""
+    import round_ledger
+
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "backlog.md"
+        src.write_text("待建对象的原文材料，长度足够。", encoding="utf-8")
+        out = Path(tmp) / "article_backlog_demo.txt"
+        round_ledger.clear_backlog()
+        round_ledger.add_backlog([{"name": "待建对象", "url": "paste://backlog-demo",
+                                   "article": str(src)}], url="paste://backlog-demo",
+                                 article=str(src))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = FA.main(["--resume-backlog", "--out", str(out), "--min-chars", "5"])
+        text = buf.getvalue()
+        check("--resume-backlog 续作成功", code == 0 and out.exists(), code)
+        check("续作输出点名待建对象与 --done",
+              "[续作] 待建对象：待建对象" in text and '--done "待建对象"' in text, text[:300])
+        check("续作重新开账原素材",
+              any(r.get("url") == "paste://backlog-demo" for r in round_ledger.pending()),
+              round_ledger.pending())
+        with contextlib.redirect_stdout(io.StringIO()):
+            round_ledger.close_round("paste://backlog-demo", "exit", "测试收尾")
+        round_ledger.clear_backlog()
+
+
 def test_term_delegates_to_hunt():
     """只给主题词（`绿债` / `chili`）时不许报「不是链接」把话推回用户。
 
@@ -490,7 +517,8 @@ if __name__ == "__main__":
                test_published_from_text, test_heading_gap, test_wechat_captcha,
                test_bad_numeric_args,
                test_url_is_positional, test_arxiv_fulltext_url, test_ledger_guard,
-               test_from_file_entry, test_term_delegates_to_hunt):
+               test_from_file_entry, test_resume_backlog_entry,
+               test_term_delegates_to_hunt):
         fn()
     ok = all(RESULTS)
     print(f"\n{'全部通过' if ok else '存在失败'}（{len(RESULTS)} 项）")

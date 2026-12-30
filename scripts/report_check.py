@@ -28,6 +28,7 @@ import argparse
 import hashlib
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 _SCRIPTS = Path(__file__).resolve().parent
@@ -127,40 +128,21 @@ def _round_for(url: str):
     return rows[-1] if rows else None
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--report", help="报告文本文件路径")
-    ap.add_argument("--text", help="直接给报告文本（与 --report 二选一）")
-    ap.add_argument("--url", required=True, help="本轮素材链接，用于从账本取已建卡 id")
-    ap.add_argument("--emit", help="校验通过后把可原样发出的报告写到该路径，并打印指纹")
-    ap.add_argument("--reply-file",
-                    help="待发回复的文本文件；给了就与 --emit 的定稿逐字比对，"
-                         "不一致即退出码 3（H30 的机械落点）")
-    args = ap.parse_args(argv)
+@dataclass
+class ParsedReport:
+    errors: list[str]
+    raw_lines: list[str]
+    detail_rows: list[dict]
+    sections: dict[str, list[str]]
+    seen_section: set[str]
+    detail_section: dict[str, str | None]
+    prose: str
+    plen: int
 
-    if not args.report and not args.text:
-        print("[报告校验] 缺 --report 或 --text", file=sys.stderr)
-        return 1
-    text = (Path(args.report).read_text(encoding="utf-8")
-            if args.report else args.text)
 
-    row = _round_for(args.url)
-    if row is None:
-        print(f"[报告校验] 账本里没有这条素材：{args.url}", file=sys.stderr)
-        print("  先跑 exit_confirm.py 关账，报告再写——顺序反了就没有 id 可对。",
-              file=sys.stderr)
-        return 1
-    if not row.get("closed_at"):
-        print("[报告校验] 该素材还没关账：报告必须在 exit_confirm 之后写。", file=sys.stderr)
-        return 1
-
-    outcome = row.get("outcome") or ""
-    ids = [x.strip() for x in (row.get("detail") or "").split(",") if x.strip()]
-    if outcome != "published":
-        ids = []
-
+def _parse_report(text: str) -> ParsedReport:
+    """解析报告并跑完不依赖账本/云端的本地规则（正式校验与 --preflight 共用）。"""
     errors: list[str] = []
-    notes: list[str] = []
 
     # ---- 0. 执行侧步骤不得外发（H6g） ----
     # 扫全文而不只扫说明段：清单与请示语也可能写成一条 `-` 条目，只查说明段会漏。
@@ -261,6 +243,119 @@ def main(argv=None) -> int:
 
     # 每张卡的明细行落在哪一段（没有段标题时为 None，另行由「缺段」判据拦下）
     detail_section = row_sec
+
+    # ---- 3c. 明细行之后不再有补充说明 ----
+    # 报告尾部的「另外说明」是最容易无限膨胀的一块：它不受逐卡那句话的长度约束，
+    # 又被算进说明段总长，久而久之整篇变成流水账。只允许「异常：」与「PS：」
+    # 各一行，两者都是定长的收尾句，不是可自由续写的说明段。
+    if detail_rows:
+        tail = [ln.strip() for ln in text.split("\n")[max(row_ln.values()) + 1:]
+                if ln.strip()]
+        prose_tail = [ln for ln in tail if not SECTION.match(ln)]
+        extra = [ln for ln in prose_tail
+                 if not (ln.startswith("异常") or _is_ps(ln))]
+        abnormal = [ln for ln in prose_tail if ln.startswith("异常")]
+        ps = [ln for ln in prose_tail if _is_ps(ln)]
+        if extra:
+            errors.append(
+                f"明细行之后还有补充说明「{extra[0][:20]}」——数据行之后只允许"
+                f"一行「异常：…」与一行「PS：…」，其余内容都归卡片")
+        if len(abnormal) > 1:
+            errors.append("「异常」写了两行以上——异常只写闸门开关与逐条认领，一行说完")
+        for ln in abnormal:
+            if _cjk_len(ln) > SENTENCE_LIMIT:
+                errors.append(
+                    f"「异常」这一行 {_cjk_len(ln)} 字，超过上限 {SENTENCE_LIMIT} 字")
+        if len(ps) > 1:
+            errors.append("「PS」写了两行以上——评价只写一句，不铺开")
+        for ln in ps:
+            if _cjk_len(ln) > PS_LIMIT:
+                errors.append(
+                    f"「PS」这一行 {_cjk_len(ln)} 字，超过上限 {PS_LIMIT} 字")
+
+
+    return ParsedReport(
+        errors=errors,
+        raw_lines=raw_lines,
+        detail_rows=detail_rows,
+        sections=sections,
+        seen_section=seen_section,
+        detail_section=detail_section,
+        prose=prose,
+        plen=plen,
+    )
+
+
+def preflight_report(text: str) -> tuple[list[str], ParsedReport]:
+    """正式校验前的本地预检：只跑不依赖账本/云端的格式与字数规则。"""
+    p = _parse_report(text)
+    errs = list(p.errors)
+    if p.plen == 0:
+        errs.append("没有说明段——报告不能只剩明细行")
+    if p.detail_rows:
+        limit = _prose_limit(max(1, len(p.detail_rows)))
+        if p.plen > limit:
+            errs.append(f"说明段 {p.plen} 字，超过上限 {limit} 字（1 张 120 字，每多一张 +30）")
+    return errs, p
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--report", help="报告文本文件路径")
+    ap.add_argument("--text", help="直接给报告文本（与 --report 二选一）")
+    ap.add_argument("--url", help="本轮素材链接，用于从账本取已建卡 id（--preflight 时不需要）")
+    ap.add_argument("--preflight", action="store_true",
+                    help="只做本地预检（格式/句长/PS/说明段），不读账本与云端")
+    ap.add_argument("--emit", help="校验通过后把可原样发出的报告写到该路径，并打印指纹")
+    ap.add_argument("--reply-file",
+                    help="待发回复的文本文件；给了就与 --emit 的定稿逐字比对，"
+                         "不一致即退出码 3（H30 的机械落点）")
+    args = ap.parse_args(argv)
+
+    if not args.report and not args.text:
+        print("[报告校验] 缺 --report 或 --text", file=sys.stderr)
+        return 1
+    text = (Path(args.report).read_text(encoding="utf-8")
+            if args.report else args.text)
+
+    if args.preflight:
+        errs, _p = preflight_report(text)
+        print(f"[报告预检] 明细 {len(_p.detail_rows)} 条，说明段 {_p.plen} 字")
+        if errs:
+            print("[报告预检] 不通过：", file=sys.stderr)
+            for e in errs:
+                print(f"  - {e}", file=sys.stderr)
+            return 1
+        print("[报告预检] 本地格式全过（id/标签/字数对账仍需正式校验）")
+        return 0
+    if not args.url:
+        print("[报告校验] 缺 --url（仅 --preflight 时可不填）", file=sys.stderr)
+        return 1
+
+    row = _round_for(args.url)
+    if row is None:
+        print(f"[报告校验] 账本里没有这条素材：{args.url}", file=sys.stderr)
+        print("  先跑 exit_confirm.py 关账，报告再写——顺序反了就没有 id 可对。",
+              file=sys.stderr)
+        return 1
+    if not row.get("closed_at"):
+        print("[报告校验] 该素材还没关账：报告必须在 exit_confirm 之后写。", file=sys.stderr)
+        return 1
+
+    outcome = row.get("outcome") or ""
+    ids = [x.strip() for x in (row.get("detail") or "").split(",") if x.strip()]
+    if outcome != "published":
+        ids = []
+
+    parsed = _parse_report(text)
+    errors = parsed.errors
+    detail_rows = parsed.detail_rows
+    sections = parsed.sections
+    seen_section = parsed.seen_section
+    detail_section = parsed.detail_section
+    prose = parsed.prose
+    plen = parsed.plen
+    notes: list[str] = []
 
     # ---- 1. 条数与 id 集合 ----
     if len(detail_rows) != len(ids):
@@ -383,34 +478,6 @@ def main(argv=None) -> int:
                     f"这些{kind}卡写在了别的段里：{'、'.join(misfiled)}"
                     f"——按段读就成了另一类卡")
 
-    # ---- 3c. 明细行之后不再有补充说明 ----
-    # 报告尾部的「另外说明」是最容易无限膨胀的一块：它不受逐卡那句话的长度约束，
-    # 又被算进说明段总长，久而久之整篇变成流水账。只允许「异常：」与「PS：」
-    # 各一行，两者都是定长的收尾句，不是可自由续写的说明段。
-    if detail_rows:
-        tail = [ln.strip() for ln in text.split("\n")[max(row_ln.values()) + 1:]
-                if ln.strip()]
-        prose_tail = [ln for ln in tail if not SECTION.match(ln)]
-        extra = [ln for ln in prose_tail
-                 if not (ln.startswith("异常") or _is_ps(ln))]
-        abnormal = [ln for ln in prose_tail if ln.startswith("异常")]
-        ps = [ln for ln in prose_tail if _is_ps(ln)]
-        if extra:
-            errors.append(
-                f"明细行之后还有补充说明「{extra[0][:20]}」——数据行之后只允许"
-                f"一行「异常：…」与一行「PS：…」，其余内容都归卡片")
-        if len(abnormal) > 1:
-            errors.append("「异常」写了两行以上——异常只写闸门开关与逐条认领，一行说完")
-        for ln in abnormal:
-            if _cjk_len(ln) > SENTENCE_LIMIT:
-                errors.append(
-                    f"「异常」这一行 {_cjk_len(ln)} 字，超过上限 {SENTENCE_LIMIT} 字")
-        if len(ps) > 1:
-            errors.append("「PS」写了两行以上——评价只写一句，不铺开")
-        for ln in ps:
-            if _cjk_len(ln) > PS_LIMIT:
-                errors.append(
-                    f"「PS」这一行 {_cjk_len(ln)} 字，超过上限 {PS_LIMIT} 字")
 
     # ---- 3d. 说明段不得把更新并进建卡总数 ----
     # 「建了 N 张卡，更新 1 张」这类句式，读起来是「N 张里有 1 张是更新」，

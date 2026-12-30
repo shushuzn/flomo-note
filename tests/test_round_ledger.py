@@ -110,6 +110,9 @@ check("closed_before 认出已结账的素材", _cb is not None and _cb.get("det
 check("closed_before 对没记过的素材返回 None",
       RL.closed_before("https://example.com/none") is None)
 
+check("latest_published_ids 取最近一次建卡关账的 id",
+      RL.latest_published_ids() == ["第三轮"], RL.latest_published_ids())
+
 # 新建时间戳（H39）：新建后十分钟内改写仍按新建记，判据只能靠建卡时刻。
 RL.clear_creates()
 RL.record_create("MjcwNTY0MDU4", ts=1000)
@@ -124,6 +127,25 @@ check("同一 id 重记不改最早的建卡时刻", RL.peek_creates()["MjcwNTY0
       RL.peek_creates())
 RL.clear_creates()
 check("clear_creates 清空留痕", RL.peek_creates() == {}, RL.peek_creates())
+
+# 跨轮待建清单：未建完的对象不能只停在模型上下文里。
+RL.clear_backlog()
+check("待建清单初始为空", RL.peek_backlog() == [], RL.peek_backlog())
+added = RL.add_backlog([{"name": "待建甲", "url": "https://example.com/a",
+                         "article": "/tmp/a.txt"}])
+check("add_backlog 记入对象", added == ["待建甲"] and RL.next_backlog()["name"] == "待建甲",
+      RL.peek_backlog())
+added2 = RL.add_backlog([{"name": "待建甲"}, {"name": "待建乙", "url": "https://example.com/b"}])
+check("同名去重、不同名追加", added2 == ["待建乙"] and len(RL.peek_backlog()) == 2,
+      RL.peek_backlog())
+msg = RL.backlog_block_message()
+check("待建提醒含对象名与续作入口",
+      "待建甲" in msg and "--resume-backlog" in msg and "--done" in msg, msg)
+removed = RL.remove_backlog(["待建甲", "不存在"])
+check("remove_backlog 只移除命中的对象", removed == ["待建甲"]
+      and [x["name"] for x in RL.peek_backlog()] == ["待建乙"], RL.peek_backlog())
+RL.clear_backlog()
+check("clear_backlog 清空", RL.peek_backlog() == [], RL.peek_backlog())
 
 # 并发保护：多个进程同时开账/记更新，锁内读改写不能互相覆盖。
 conc_dir = Path(tempfile.mkdtemp(prefix="round_ledger_conc_"))

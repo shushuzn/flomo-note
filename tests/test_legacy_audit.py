@@ -44,6 +44,23 @@ CASES = [
 ]
 
 
+def test_layered_classification():
+    """待修卡分层：本轮卡单独置顶，存量卡按事件名/人名/格式分组。"""
+    event = "#时政/人事\n赵龙任福建省委书记\n\n要点：\n- 甲：乙\n"
+    person = "#时政/人事\n李耀楠\n\n要点：\n- 甲：乙\n"
+    fmt = "无标签概念\n\n要点：\n- 甲：乙\n"
+    contents = {"A": event, "B": person, "C": event, "D": fmt}
+    groups = legacy_audit.classify_findings(
+        ["A", "B", "C", "D"], contents, current_ids=["A"])
+    ok = (len(groups["本轮卡"]) == 1 and groups["本轮卡"][0][0] == "A"
+          and len(groups["存量事件名"]) == 1 and groups["存量事件名"][0][0] == "C"
+          and len(groups["存量人名"]) == 1 and groups["存量人名"][0][0] == "B"
+          and len(groups["存量格式"]) == 1 and groups["存量格式"][0][0] == "D")
+    print(("PASS" if ok else "FAIL") + "  分层归类计数与归属"
+          + ("" if ok else f"  <- {[(k, [x[0] for x in v]) for k, v in groups.items()]}"))
+    return ok
+
+
 def run_case(name, content, want):
     """want 是**必须出现**的判据片段；细则项另由 validate_memo 自带用例守，此处不做全等。"""
     got = legacy_audit.audit_one(content)
@@ -57,6 +74,7 @@ def run_case(name, content, want):
 
 def main() -> int:
     ok = all(run_case(*c) for c in CASES)
+    ok = test_layered_classification() and ok
     print("[批量] 全部通过" if ok else "[批量] 存在失败用例")
     return 0 if ok else 1
 

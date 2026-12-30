@@ -81,6 +81,48 @@ def _nearby_runs(page_text: str, term: str, limit: int = 3) -> list[str]:
     return out
 
 
+def _split_csv(value: str) -> list[str]:
+    return [x.strip() for x in (value or "").split(",") if x.strip()]
+
+
+def _check_deferred(defer: list[str], objs: list[str], bodies: list[str]) -> str:
+    """校验 --defer：必须来自本轮对象清单，且不能是已建成本体的对象。"""
+    if not defer:
+        return ""
+    if "none" in defer:
+        return "--defer 不能写 none：没有待建对象就不传该参数"
+    missing = [n for n in defer if n not in objs]
+    if missing:
+        return f"--defer 这些不在本轮 --objects 里：{'、'.join(missing)}"
+    clash = [n for n in defer if n in bodies and n != "none"]
+    if clash:
+        return f"--defer 不能包含本轮已建成本体的对象：{'、'.join(clash)}"
+    return ""
+
+
+def _apply_backlog(built_bodies: list[str], defer: list[str], done: list[str],
+                   urls: list[str], articles: dict[str, str]) -> None:
+    """关账成功后更新跨轮待建清单：完成的移除，未建的记入。"""
+    resolved = [n for n in list(built_bodies) + list(done) if n and n != "none"]
+    removed = round_ledger.remove_backlog(resolved)
+    if removed:
+        print(f"[待建] 已从跨轮清单移除 {len(removed)} 个：{'、'.join(removed)}")
+    unknown_done = [n for n in done if n not in removed and n not in built_bodies]
+    if unknown_done:
+        print(f"[提示] --done 中这些不在跨轮待建清单：{'、'.join(unknown_done)}")
+    if defer:
+        src_url = urls[0] if urls else ""
+        added = round_ledger.add_backlog(
+            [{"name": n, "url": src_url, "article": articles.get(src_url, "")}
+             for n in defer], url=src_url, article=articles.get(src_url, ""))
+        if added:
+            print(f"[待建] 已记入跨轮待建清单 {len(added)} 个：{'、'.join(added)}"
+                  f"（下一轮 fetch_article 自动提醒，--resume-backlog 续作）")
+    remaining = round_ledger.peek_backlog()
+    if remaining:
+        print(round_ledger.backlog_block_message())
+
+
 def main():
     # 关账同样是写云端账的动作：版本没确认就停住，别把旧判据写进账本（退出码 8）。
     from skill_sync import write_guard
@@ -107,12 +149,20 @@ def main():
     ap.add_argument("--search-log", default="", help="搜索记录JSON路径（退出模式必填）")
     ap.add_argument("--dedup-log", default="", help="dedup输出文件路径（退出模式必填）")
     ap.add_argument("--reason", default="", help="退出理由（退出模式必填）")
+    ap.add_argument("--defer", default="",
+                    help="本轮未建完、留到下一轮的对象名（逗号分隔）；须属于 --objects，"
+                         "写入跨轮待建清单")
+    ap.add_argument("--done", default="",
+                    help="本轮已处理完的跨轮待建对象名（逗号分隔），从清单移除")
     ap.add_argument("--skip-fetch", action="store_true", help="跳过HTTP校验（仅离线调试用）")
     args = ap.parse_args()
 
     urls = [u.strip() for u in args.url.split(",") if u.strip()]
     published = [x.strip() for x in args.published.split(",") if x.strip()]
     updated = [x.strip() for x in args.updated.split(",") if x.strip()]
+    defer = _split_csv(args.defer)
+    done = _split_csv(args.done)
+    articles = {r.get("url", ""): r.get("article", "") for r in round_ledger.pending()}
     if not urls:
         print("[退出拦截] --url 为空——关账必须落到具体素材链接", file=sys.stderr)
         return 1
@@ -143,6 +193,10 @@ def main():
             print("[退出拦截] 缺 --bodies：本轮对象清单里的具名本体必须逐个列出来关账"
                   "（条例/标准/型号/产品/机构这类能独立回答「这是什么」的对象），"
                   "确认本轮没有本体才写 `--bodies none`。", file=sys.stderr)
+            return 1
+        defer_err = _check_deferred(defer, objs, bodies)
+        if defer_err:
+            print(f"[退出拦截] {defer_err}", file=sys.stderr)
             return 1
         if bodies != ["none"]:
             # 标题来源：线上优先批量回读；离线用例用 FLOMO_TITLE_STUB 注入
@@ -277,6 +331,8 @@ def main():
         if missed:
             print(f"[退出拦截] 补录后仍关不上：{'、'.join(missed)}", file=sys.stderr)
             return 1
+        built_bodies = [] if bodies == ["none"] else list(bodies)
+        _apply_backlog(built_bodies, defer, done, urls, articles)
         return 0
 
     missing = [n for n, v in (("--objects", args.objects),
@@ -293,6 +349,9 @@ def main():
     objs = [o.strip() for o in args.objects.split(",") if o.strip()]
     if not objs:
         errors.append("对象清单为空——必须先列对象清单，逐个审视")
+    defer_err = _check_deferred(defer, objs, [])
+    if defer_err:
+        errors.append(defer_err)
 
     # 2. 读search_log
     sp = Path(args.search_log)
@@ -408,6 +467,7 @@ def main():
     if missed:
         print(f"[退出拦截] 补录后仍关不上：{'、'.join(missed)}", file=sys.stderr)
         return 1
+    _apply_backlog([], defer, done, urls, articles)
     return 0
 
 

@@ -353,6 +353,36 @@ try:
     check("没跑复盘（无凭证）关账被拦", nr_rc == 1 and "复盘" in nr_err,
           f"rc={nr_rc}, err={nr_err[:200]!r}")
 
+    # 跨轮待建清单：本轮未建完的对象用 --defer 记入，下一轮 --done 移除。
+    _lm.clear_backlog()
+    _lm.open_round(URL, "/tmp/x.txt")
+    def_rc, def_out, def_err = run(["--url", URL, "--objects", "对象甲,待建乙",
+                                    "--published", "MjY0MDk0NDkw", "--bodies", "none",
+                                    "--defer", "待建乙"])
+    _bl = _lm.peek_backlog()
+    check("建卡关账 --defer 记入跨轮待建清单",
+          def_rc == 0 and [x["name"] for x in _bl] == ["待建乙"]
+          and "跨轮待建清单" in def_out,
+          f"rc={def_rc}, backlog={_bl}, out={def_out[:200]!r}, err={def_err[:160]!r}")
+
+    _lm.open_round(URL, "/tmp/x.txt")
+    baddef_rc, _, baddef_err = run(["--url", URL, "--objects", "对象甲",
+                                    "--published", "MjY0MDk0NDkw", "--bodies", "none",
+                                    "--defer", "不在清单"])
+    check("--defer 不在 --objects 里被拦",
+          baddef_rc == 1 and "--defer" in baddef_err,
+          f"rc={baddef_rc}, err={baddef_err[:160]!r}")
+
+    _lm.open_round(URL, "/tmp/x.txt")
+    done_rc, done_out, done_err = run(["--url", URL, "--objects", "待建乙",
+                                       "--published", "MjY0MDk0NDkw", "--bodies", "none",
+                                       "--done", "待建乙"])
+    check("--done 从跨轮待建清单移除并提示",
+          done_rc == 0 and _lm.peek_backlog() == []
+          and "已从跨轮清单移除" in done_out,
+          f"rc={done_rc}, backlog={_lm.peek_backlog()}, "
+          f"out={done_out[:200]!r}, err={done_err[:160]!r}")
+
     print("---")
     print("全部通过" if all(RESULTS) else "存在失败用例")
     sys.exit(0 if all(RESULTS) else 1)

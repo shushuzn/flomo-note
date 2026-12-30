@@ -325,24 +325,90 @@ _OPTS = [
     Opt("--json", "json_out", default=None),
     Opt("--max-results", "max_results", "int", low=1, default=6),
     # 平台搜索（宿主提供的 web_search 之类）拿到的结果不是本脚本抓的，但同样算真检索：
-    # 把结果存成 JSON 用 --import 记回执，写卡时才能与手填的文档页地址区分开。
+    # 用 --import 把结果（JSON 或原始文本均可）记回执，写卡时才能与手填的文档页地址区分开。
     Opt("--import", "import_file", default=None),
     Opt("--query", "query_opt", default=None),
 ]
 
+_URL_RE = re.compile(r"https?://[^\s<>\'\"，。；、）】」』]+")
+_MD_LINK_RE = re.compile(r"\[([^\]\n]{1,200})\]\((https?://[^)\s]+)\)")
+_URL_TRIM = ".,;:!?)]}>\'\"，。；：！？）】」』"
+_LABEL_ONLY_RE = re.compile(
+    r"(?i)(?:url|link|链接|地址|来源|网址|title|标题)?\s*[:：]?")
+
+
+def _clean_title(text: str) -> str:
+    raw = _URL_RE.sub(" ", text or "")
+    raw = re.sub(r"\]\(\s*\)", " ", raw)
+    raw = re.sub(r"^\s*(?:[-*•·]|\d+[.)、])\s*", "", raw).strip()
+    raw = raw.strip(" \t|—-:：")
+    if not raw or _LABEL_ONLY_RE.fullmatch(raw):
+        return ""
+    return re.sub(r"\s+", " ", raw)[:200]
+
+
+def extract_results_from_text(text: str) -> list[dict]:
+    """从平台搜索回包的原始文本提取 results（URL 去重、保序、尽量带上标题）。
+
+    支持 Markdown 链接、`标题 URL` 同行、`标题\nURL` 两行、以及单独一行 URL。
+    标题取不到时回落到 URL 本身；提取不到任何 URL 返回空列表，由调用方报错。
+    """
+    md_titles: dict[str, str] = {}
+    for m in _MD_LINK_RE.finditer(text or ""):
+        url = m.group(2).rstrip(_URL_TRIM)
+        if url:
+            md_titles.setdefault(url, m.group(1).strip())
+    lines = (text or "").splitlines()
+    out: list[dict] = []
+    seen: set[str] = set()
+    for idx, line in enumerate(lines):
+        urls = [u.rstrip(_URL_TRIM) for u in _URL_RE.findall(line)]
+        for url in urls:
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            title = md_titles.get(url) or _clean_title(line)
+            if not title:
+                for j in range(idx - 1, max(-1, idx - 3), -1):
+                    cand = _clean_title(lines[j])
+                    if cand and not _URL_RE.search(lines[j]):
+                        title = cand
+                        break
+            if not title:
+                title = url
+            out.append({"title": title, "url": url, "snippet": ""})
+    return out
+
 
 def _import_receipt(ns) -> int:
-    """把平台搜索的结果记成回执（不联网、不判相关性，由调用方负责原样转录）。"""
+    """把平台搜索的结果记成回执（不联网、不判相关性，原样转录即可）。
+
+    输入既可以是平台导出的 JSON（顶层 results 数组或列表），也可以是模型从平台
+    搜索工具里直接复制下来的原始文本：自动提取其中的 http(s) URL 并按行/相邻行
+    取标题，不再要求手工拼 JSON。"""
     path = Path(ns["import_file"])
     if not path.exists():
         raise UsageError(f"--import 指向的文件不存在：{path}")
+    raw = path.read_text(encoding="utf-8-sig")
+    data = None
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except json.JSONDecodeError as e:
-        raise UsageError(f"--import 文件不是合法 JSON：{e}") from e
-    results = data.get("results") if isinstance(data, dict) else data
-    if not isinstance(results, list) or not results:
-        raise UsageError("--import 文件里没有 results 数组（每条至少要有 title 与 url）")
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        data = None
+    if isinstance(data, str):
+        raw = data
+        data = None
+    results: list[dict]
+    if data is None:
+        results = extract_results_from_text(raw)
+        if not results:
+            raise UsageError("--import 文本里没有可提取的 http(s) 链接"
+                             "（JSON 请给 results 数组，每条至少要有 title 与 url）")
+    else:
+        raw_results = data.get("results") if isinstance(data, dict) else data
+        if not isinstance(raw_results, list) or not raw_results:
+            raise UsageError("--import 文件里没有 results 数组（每条至少要有 title 与 url）")
+        results = raw_results
     query = str(ns["query_opt"] or (data.get("query") if isinstance(data, dict) else "") or "").strip()
     if not query:
         raise UsageError("--import 必须同时给 --query \"<查询词>\"，否则回执证明不了搜的是什么")

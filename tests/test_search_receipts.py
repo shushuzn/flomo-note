@@ -90,6 +90,22 @@ try:
                                     path=tmp / "import_receipts.json")
     check("平台结果记入后可被认到", ok, why)
 
+    # ⑦b 平台原始文本也能直接 --import：自动提取 URL 与相邻行标题
+    raw_src = tmp / "platform_raw.txt"
+    raw_src.write_text("1. 平台文本结果：某主题说明 https://example.org/raw-a\n"
+                       "- 另一个结果\n  链接：https://example.org/raw-b\n",
+                       encoding="utf-8")
+    p = subprocess.run([sys.executable, str(ROOT / "scripts" / "search_web.py"),
+                        "--import", str(raw_src), "--query", "平台文本查询"],
+                       cwd=ROOT, capture_output=True, timeout=60, env=env)
+    ok_a, why_a = receipt_util.find_url("https://example.org/raw-a",
+                                        path=tmp / "import_receipts.json")
+    ok_b, why_b = receipt_util.find_url("https://example.org/raw-b",
+                                        path=tmp / "import_receipts.json")
+    check("--import 原始文本自动提取链接并落回执",
+          p.returncode == 0 and ok_a and ok_b,
+          (p.stdout + p.stderr).decode("utf-8", "replace")[:160] + f" / {why_a} / {why_b}")
+
     # ⑧ --import 缺 --query 必须拒绝：没有查询词的回执证明不了搜的是什么
     p = subprocess.run([sys.executable, str(ROOT / "scripts" / "search_web.py"),
                         "--import", str(src)], cwd=ROOT, capture_output=True, timeout=60, env=env)

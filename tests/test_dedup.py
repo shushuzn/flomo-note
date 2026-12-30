@@ -293,13 +293,35 @@ def test_concept_line_with_blank_after_tags():
     check("空行形态：退出码 0", code == 0, code)
 
 
+def test_candidate_aggregation():
+    """候选先按签名+标签聚合再排全文顺序：目标命中优先，同签名多卡不挤占名额。"""
+    noise = [card(f"N{i:02d}", f"噪声{i}") for i in range(10)]
+    target = card("T1", "目标")
+    same = card("T2", "目标")
+    ext = card("E1", "目标扩展")
+    all_cards = [*noise, target, same, ext]
+    client = FakeClient(
+        search_map={"目标": all_cards},
+        batch={c["id"]: c for c in all_cards},
+    )
+    code, out, _err = run(["--keywords", "目标", "--max-full", "3"], client)
+    fetched = [mid for c in client.calls if c[0] == "memo_batch_get"
+               for mid in c[1]["ids"]]
+    check("聚合摘要输出组数与同签名组", "候选聚合" in out and "同签名多卡 1 组" in out,
+          out[:500])
+    check("精确命中概念优先进入全文", "T1" in fetched, fetched)
+    check("同签名组列出全部卡 id", "T1" in out and "T2" in out, out[:500])
+    check("聚合路径退出码 0", code == 0, code)
+
+
 if __name__ == "__main__":
     for fn in (test_per_keyword_calls, test_id_dedup_and_batching,
                test_default_full_cap_is_explicit, test_explicit_ids,
                test_id_and_keywords_together, test_dedup_across_keywords,
                test_no_full, test_failure_not_empty, test_recommended_mode,
                test_bad_numeric_args, test_recommended_writes_postcheck, test_bad_option_syntax,
-               test_concept_line_with_blank_after_tags):
+               test_concept_line_with_blank_after_tags,
+               test_candidate_aggregation):
         fn()
     ok = all(RESULTS)
     print(f"\n{'全部通过' if ok else '存在失败'}（{len(RESULTS)} 项）")

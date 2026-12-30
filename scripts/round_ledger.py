@@ -305,3 +305,126 @@ def clear_creates() -> None:
     path = creates_path()
     with _store_lock(path):
         path.unlink(missing_ok=True)
+
+# ── 跨轮待建对象清单 ────────────────────────────────────────────────────────
+# 一轮素材里的对象多于当轮能建完的卡时，未建对象不能只停在模型上下文里：
+# 下一轮换了一篇材料，上一轮剩下的对象就再也无人提起。账本同目录维护一份
+# 持久清单，`exit_confirm --defer` 记入，下一次 `fetch_article` 自动提醒，
+# `--resume-backlog` 直接按原素材续作，`exit_confirm --done` 完成后移除。
+
+def backlog_path() -> Path:
+    override = os.environ.get("FLOMO_OBJECT_BACKLOG")
+    if override:
+        return Path(override)
+    return ledger_path().parent / "object_backlog.json"
+
+
+def _load_backlog(path: Path) -> dict:
+    if not path.exists():
+        return {"items": []}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"items": []}
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return {"items": []}
+    clean = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        clean.append({
+            "name": name,
+            "url": str(item.get("url") or ""),
+            "article": str(item.get("article") or ""),
+            "added_at": str(item.get("added_at") or ""),
+        })
+    return {"items": clean}
+
+
+def peek_backlog() -> list[dict]:
+    """待建对象清单（按记入顺序）。坏文件按空清单处理，不冒充有数据。"""
+    return _load_backlog(backlog_path())["items"]
+
+
+def add_backlog(items: list[dict], url: str = "", article: str = "") -> list[str]:
+    """把尚未建卡的对象记进跨轮清单；同名只留一条，返回本次新增的名称。"""
+    path = backlog_path()
+    added: list[str] = []
+    with _store_lock(path):
+        data = _load_backlog(path)
+        have = {it["name"] for it in data["items"]}
+        for raw in items:
+            name = str(raw.get("name") or raw.get("object") or "").strip()
+            if not name or name in have:
+                continue
+            have.add(name)
+            data["items"].append({
+                "name": name,
+                "url": str(raw.get("url") or url or ""),
+                "article": str(raw.get("article") or article or ""),
+                "added_at": datetime.now().isoformat(timespec="seconds"),
+            })
+            added.append(name)
+        if added:
+            _write_json_atomic(path, data, indent=2)
+    return added
+
+
+def remove_backlog(names: list[str]) -> list[str]:
+    """从清单移除已完成的对象，返回真正移除了的名称。"""
+    targets = {str(n).strip() for n in names if str(n).strip()}
+    if not targets:
+        return []
+    path = backlog_path()
+    removed: list[str] = []
+    with _store_lock(path):
+        data = _load_backlog(path)
+        keep = []
+        for it in data["items"]:
+            if it["name"] in targets:
+                removed.append(it["name"])
+            else:
+                keep.append(it)
+        if removed:
+            data["items"] = keep
+            _write_json_atomic(path, data, indent=2)
+    return removed
+
+
+def clear_backlog() -> None:
+    path = backlog_path()
+    with _store_lock(path):
+        path.unlink(missing_ok=True)
+
+
+def next_backlog() -> dict | None:
+    """取最早记入的待建对象；清单为空返回 None。"""
+    items = peek_backlog()
+    return items[0] if items else None
+
+
+def backlog_block_message() -> str:
+    """待建清单提醒（空清单返回空串）。只提醒不拦截：新素材仍可正常抓。"""
+    items = peek_backlog()
+    if not items:
+        return ""
+    lines = [f"[待建] 跨轮待建清单还有 {len(items)} 个对象未建卡："]
+    for it in items:
+        src = it.get("url") or "（未记来源）"
+        lines.append(f"  - {it['name']}（来源：{src}）")
+    lines.append("续作：python scripts/fetch_article.py --resume-backlog")
+    lines.append("完成后关账时加 --done \"名称,…\" 从清单移除。")
+    return "\n".join(lines)
+
+
+def latest_published_ids() -> list[str]:
+    """最近一次建卡关账的 id 清单；没有已建卡记录时返回空列表。"""
+    rounds = _load(ledger_path())["rounds"]
+    for r in reversed(rounds):
+        if r.get("closed_at") and r.get("outcome") == "published":
+            return [x.strip() for x in (r.get("detail") or "").split(",") if x.strip()]
+    return []
