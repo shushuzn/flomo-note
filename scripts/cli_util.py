@@ -16,6 +16,7 @@
 """
 import contextlib
 import json
+import math
 import os
 import sys
 import tempfile
@@ -32,19 +33,46 @@ if str(_SCRIPT_DIR) not in sys.path:
 _NumT = TypeVar("_NumT", int, float)
 
 
-def write_json(path: str | Path, payload: Any, *, indent: int = 1) -> None:
-    """同目录临时文件 + `os.replace` 原子写 JSON；失败清理临时文件并保留旧文件。"""
+def write_text(path: str | Path, content: str) -> None:
+    """同目录临时文件 + `os.replace` 原子写文本；失败清理临时文件并保留旧文件。"""
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=out.name + ".", suffix=".tmp", dir=str(out.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(payload, ensure_ascii=False, indent=indent) + "\n")
+            fh.write(content)
         os.replace(tmp_name, out)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
         raise
+
+
+def write_json(path: str | Path, payload: Any, *, indent: int | None = 1) -> None:
+    """原子写 JSON（`write_text` + `json.dumps`）；失败保留旧文件。"""
+    write_text(path, json.dumps(payload, ensure_ascii=False, indent=indent) + "\n")
+
+
+def read_json(path: str | Path) -> Any | None:
+    """读 JSON；文件缺失、读不出或不是合法 JSON 时返回 None，由调用方校验结构。"""
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def read_json_dict(path: str | Path) -> dict[str, Any] | None:
+    """读 JSON 对象；非对象（数组/标量/损坏文件）一律按读不到返回 None。"""
+    data = read_json(path)
+    return data if isinstance(data, dict) else None
+
+
+def finite_float(value: Any) -> float | None:
+    """把 JSON 数值字段转成有限 float；bool、字符串、NaN/Inf 等一律返回 None。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    out = float(value)
+    return out if math.isfinite(out) else None
 
 
 def force_utf8() -> None:

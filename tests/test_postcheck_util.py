@@ -7,6 +7,7 @@
 COVERS = ("postcheck_util",)
 
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -59,6 +60,12 @@ check("空 id 拒绝登记", bad)
 (tmp / "BROKEN.json").write_text("不是 json", encoding="utf-8")
 (tmp / "BROKEN.json").touch()
 check("坏凭证不冒充已跑", PU.missing(["BROKEN"]) == ["BROKEN"])
+
+# ⑦ 合法 JSON 但结构坏/时间戳非数字，也不能崩
+(tmp / "LIST.json").write_text("[]", encoding="utf-8")
+check("非对象凭证不冒充已跑", PU.missing(["LIST"]) == ["LIST"])
+(tmp / "BADTS.json").write_text(json.dumps({"ts": "坏"}), encoding="utf-8")
+check("非数字时间戳凭证不冒充已跑", PU.missing(["BADTS"]) == ["BADTS"])
 
 print("---")
 print("全部通过" if all(RESULTS) else "存在失败用例")

@@ -304,6 +304,44 @@ def test_write_json_atomic_failure():
         check("写入失败保留旧文件并清理临时文件",
               raised and p.read_text(encoding="utf-8") == '{"old": true}' and not leftovers,
               (raised, leftovers, p.read_text(encoding="utf-8")))
+
+        p2 = tmp / "out.txt"
+        p2.write_text("旧文本", encoding="utf-8")
+        CU.os.replace = boom
+        raised2 = False
+        try:
+            CU.write_text(p2, "新文本")
+        except OSError:
+            raised2 = True
+        finally:
+            CU.os.replace = real_replace
+        leftovers2 = sorted(x.name for x in tmp.iterdir() if x.name not in ("out.json", "out.txt"))
+        check("文本原子写失败保留旧文件并清理临时文件",
+              raised2 and p2.read_text(encoding="utf-8") == "旧文本" and not leftovers2,
+              (raised2, leftovers2))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_cli_util_read_helpers():
+    import cli_util as CU
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        ok = tmp / "ok.json"
+        ok.write_text('{"a": 1}', encoding="utf-8")
+        arr = tmp / "arr.json"
+        arr.write_text("[1, 2]", encoding="utf-8")
+        bad = tmp / "bad.json"
+        bad.write_text("{not json", encoding="utf-8")
+        check("read_json_dict 读对象", CU.read_json_dict(ok) == {"a": 1})
+        check("read_json_dict 非对象返回 None", CU.read_json_dict(arr) is None)
+        check("read_json_dict 坏 JSON 返回 None", CU.read_json_dict(bad) is None)
+        check("read_json_dict 缺文件返回 None", CU.read_json_dict(tmp / "none.json") is None)
+        check("read_json 仍能读数组", CU.read_json(arr) == [1, 2])
+        check("finite_float 只认有限数值",
+              CU.finite_float(3) == 3.0 and CU.finite_float(1.5) == 1.5
+              and CU.finite_float(True) is None and CU.finite_float("3") is None
+              and CU.finite_float(float("nan")) is None and CU.finite_float(None) is None)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -438,6 +476,7 @@ def main():
     test_tag_tree_incomplete_is_not_clean()
     test_all_tags_total_checks()
     test_write_json_atomic_failure()
+    test_cli_util_read_helpers()
     test_default_limit_pages_all()
     test_stalled_tag_is_incomplete()
     test_explicit_limit_truncation_is_incomplete()

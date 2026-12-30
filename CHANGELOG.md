@@ -29,6 +29,10 @@
 - `legacy_audit` 任职动作正则排除「主任 / 责任」等词中的「任」：此前所有带「主任」的职务卡都会被误判成事件名，补回归用例。
 
 ## [未发布]
+- `cli_util` 新增原子文本写 `write_text`（`write_json` 复用）及安全读取 `read_json`/`read_json_dict`/`finite_float`；`round_ledger`、`report_check` 改调公共原子写并删除重复实现，`tag_index`、`sop_gate`、`receipt_util`、`postcheck_util`、`flomo_client`、`publish`、`search_web`、`source_hunt`、`incident`、`rss_batch`、`skill_load` 的状态/缓存/凭证/请求/输出 JSON 统一原子落盘。
+- 本地缓存与凭证读取增加结构校验：`flomo_client` 会话缓存、`tag_index`/`sop_gate` 缓存、`receipt_util` 回执、`postcheck_util` 凭证、`skill_load` 凭证与挑战遇非对象根/条目、非列表字段、非数字时间戳或非法 `total` 按未命中/读不出处理并在写入时自愈；修正回执过期提示为「最近一条」。
+- `tag_index` 标签树/标签搜索缓存读改写加进程内锁，避免并发取顶层时互相覆盖丢缓存条目；补并发写入与坏结构回归用例。
+- `legacy_audit --fix-apply` 的写云异常改为捕获全部异常并按 `request_sent is False` 区分未发出与状态未知，非 `FlomoError` 也提示先回读确认、禁止直接重发。
 - `scan_truncated` 的 `all_tags` 收尾核对最终标签数是否达到 `total`（不足记「已枚举 X/Y」），回包缺 `total` 或无法解析时记「总数未知/无法确认」并计入扫描不完整，避免残缺标签树仍判干净；修正 `run` 文档注释的返回值元组说明。
 - `legacy_audit --fix-apply` 按卡捕获写云异常：写前预读或写请求失败只记该卡失败并继续处理剩余卡；写入异常区分请求未发出与可能已落库，后者提示先回读确认、禁止直接重发；补批量异常回归用例。
 - `tag_index` 内存标签搜索缓存改为带时间戳并按 `_SEARCH_CACHE_TTL` 过期（从落盘加载同样保留时间戳），修正缓存注释里过时的「10 分钟 / 180 秒」表述；补内存/磁盘过期用例。

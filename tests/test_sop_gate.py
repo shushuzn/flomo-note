@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -1284,6 +1285,63 @@ def run_cache_cases():
     RESULTS.append(("缓存键含查询参数与页数", "科技/机器人" in key and '"n": 2' in key))
 
 
+def run_corrupt_cache_cases():
+    """全文/整簇缓存遇合法 JSON 但结构坏、时间戳非数字时按未命中，写入时自愈。"""
+    tmp = Path(tempfile.mkdtemp(prefix="sop_cache_"))
+    saved = (GATE._SWEEP_CACHE_PATH, GATE._FULLTEXT_CACHE)
+    try:
+        GATE._SWEEP_CACHE_PATH = tmp / "sweep.json"
+        GATE._FULLTEXT_CACHE = tmp / "fulltext.json"
+        full, sweep = GATE._FULLTEXT_CACHE, GATE._SWEEP_CACHE_PATH
+
+        full.write_text("[]", encoding="utf-8")
+        check("全文缓存根非对象按未命中", GATE._cache_get("M1") == "")
+        full.write_text(json.dumps({"M1": []}), encoding="utf-8")
+        check("全文缓存条目非对象按未命中", GATE._cache_get("M1") == "")
+        full.write_text(json.dumps({"M1": {"content": "旧", "at": "坏"}}), encoding="utf-8")
+        check("全文缓存时间戳非法按未命中", GATE._cache_get("M1") == "")
+        full.write_text(json.dumps({"M1": {"content": "有效", "at": time.time()}}),
+                        encoding="utf-8")
+        check("全文缓存有效项仍命中", GATE._cache_get("M1") == "有效")
+
+        full.write_text("[]", encoding="utf-8")
+        GATE._cache_put({"M2": "正文"})
+        data = json.loads(full.read_text(encoding="utf-8"))
+        check("全文缓存坏根文件写入会自愈", data.get("M2", {}).get("content") == "正文", data)
+
+        full.write_text(json.dumps({
+            "BAD": {"content": "坏", "at": "坏"},
+            "M1": {"content": "留", "at": time.time()},
+        }), encoding="utf-8")
+        GATE._cache_put({"M2": "新"})
+        data = json.loads(full.read_text(encoding="utf-8"))
+        check("全文缓存写入清坏留好",
+              "BAD" not in data and "M1" in data and "M2" in data, sorted(data))
+
+        sweep.write_text("[]", encoding="utf-8")
+        check("整簇缓存根非对象按未命中", GATE._sweep_cache_load("k") is None)
+        sweep.write_text(json.dumps({"k": {"memos": [], "truncated": False, "at": "坏"}}),
+                         encoding="utf-8")
+        check("整簇缓存时间戳非法按未命中", GATE._sweep_cache_load("k") is None)
+        sweep.write_text(json.dumps({"k": {"memos": "坏", "truncated": False,
+                                           "at": time.time()}}), encoding="utf-8")
+        check("整簇缓存 memos 非列表按未命中", GATE._sweep_cache_load("k") is None)
+
+        sweep.write_text("[]", encoding="utf-8")
+        GATE._sweep_cache_store("k", [{"id": "M1", "content": "正文"}], False)
+        got = GATE._sweep_cache_load("k")
+        check("整簇缓存坏根文件写入会自愈",
+              got is not None and got[1] is False and got[0][0].get("id") == "M1", got)
+
+        sweep.write_text(json.dumps({"BAD": {"memos": [], "at": "坏"}}), encoding="utf-8")
+        GATE._sweep_cache_store("k", [], True)
+        data = json.loads(sweep.read_text(encoding="utf-8"))
+        check("整簇缓存写入清掉坏条目", "BAD" not in data and "k" in data, sorted(data))
+    finally:
+        GATE._SWEEP_CACHE_PATH, GATE._FULLTEXT_CACHE = saved
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run_open_round_url_cases():
     """素材 URL 从 round_ledger 的当前账本路径取（支持 FLOMO_ROUND_LEDGER，不依赖 cwd）。"""
     old = os.environ.get("FLOMO_ROUND_LEDGER")
@@ -1323,6 +1381,7 @@ if __name__ == "__main__":
     run_concept_relation_cases()
     run_fetch_memos_cases()
     run_cache_cases()
+    run_corrupt_cache_cases()
     run_leaf_index_cases()
     run_open_round_url_cases()
     print("---")

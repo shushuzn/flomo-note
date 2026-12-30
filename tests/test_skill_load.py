@@ -107,7 +107,47 @@ def run_cases():
         (root3 / ".workbuddy" / SL.TOKEN_NAME).write_text(json.dumps(token), encoding="utf-8")
         check("过期凭证被拦", SL.guard(root3) == int(SL.LOAD_BLOCKED))
 
-        # ⑦ 体检只读：没有凭证时不建任何文件
+        # ⑦a 凭证/挑战文件结构损坏：不崩，按未见效处理
+        badcred = _fixture(tmp / "badcred")
+        os.environ[SL.ROOT_ENV] = str(badcred)
+        state = badcred / ".workbuddy"
+        state.mkdir(parents=True, exist_ok=True)
+        tok = state / SL.TOKEN_NAME
+        for label, raw in [("数组凭证", "[]"), ("时间戳非数字", json.dumps({"ts": "坏"})),
+                           ("时间戳缺失", json.dumps({"sha256": "x"}))]:
+            tok.write_text(raw, encoding="utf-8")
+            check(f"{label}·闸门退出 9", SL.guard(badcred) == int(SL.LOAD_BLOCKED))
+            check(f"{label}·体检退出 1", SL.status(badcred) == 1)
+        badch = _fixture(tmp / "badch")
+        os.environ[SL.ROOT_ENV] = str(badch)
+        SL.issue(badch)
+        (badch / ".workbuddy" / SL.CHALLENGE_NAME).write_text("[]", encoding="utf-8")
+        check("挑战文件非对象被拒", SL.confirm(badch, "随便写点够长的引用文字") == 1)
+
+        atomic_dir = tmp / "atomic"
+        atomic_dir.mkdir(parents=True, exist_ok=True)
+        target = atomic_dir / "state.json"
+        SL._write_json_atomic(target, {"version": 1})
+        old_text = target.read_text(encoding="utf-8")
+        real_replace = SL.os.replace
+
+        def _boom_replace(_src, _dst):
+            raise OSError("disk full")
+
+        SL.os.replace = _boom_replace
+        raised = False
+        try:
+            SL._write_json_atomic(target, {"version": 2})
+        except OSError:
+            raised = True
+        finally:
+            SL.os.replace = real_replace
+        leftovers = [x.name for x in atomic_dir.iterdir() if x.name != target.name]
+        check("原子写失败保留旧文件并清理临时文件",
+              raised and target.read_text(encoding="utf-8") == old_text and not leftovers,
+              (raised, leftovers))
+
+        # ⑦b 体检只读：没有凭证时不建任何文件
         bare = _fixture(tmp / "d")
         before = sorted(p.name for p in (bare / ".workbuddy").glob("*")) if (bare / ".workbuddy").exists() else []
         check("体检无凭证退出 1", SL.status(bare) == 1)

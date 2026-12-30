@@ -31,7 +31,6 @@
 """
 from __future__ import annotations
 
-import json
 import re
 import sys
 from pathlib import Path
@@ -42,7 +41,7 @@ import fetch_article as FA
 import receipt_util as RU
 import round_ledger
 import search_web as SW
-from cli_util import Opt, UsageError, cli_entry, force_utf8, parse_options
+from cli_util import Opt, UsageError, cli_entry, force_utf8, parse_options, write_json
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MIN_CHARS = 600
@@ -211,8 +210,7 @@ def main(argv=None) -> int:
 
     if ns["json_out"]:
         out = Path(ns["json_out"])
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json(out, result, indent=2)
         print(f"[文件] {out}")
 
     row = result["accepted"]

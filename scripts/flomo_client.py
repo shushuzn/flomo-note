@@ -50,7 +50,7 @@ from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import net_util
-from cli_util import UsageError, cli_entry, force_utf8
+from cli_util import UsageError, cli_entry, finite_float, force_utf8, read_json_dict, write_json
 from memo_util import (
     concept_keywords,
     find_truncation,
@@ -70,25 +70,21 @@ _SESSION_TTL = 7200
 
 
 def _load_session() -> str:
-    try:
-        data = json.loads(_SESSION_CACHE_PATH.read_text(encoding="utf-8"))
-        sid = str(data.get("sid") or "")
-        if sid and time.time() - float(data.get("at", 0)) <= _SESSION_TTL:
-            return sid
-    except (OSError, ValueError):
-        pass
+    data = read_json_dict(_SESSION_CACHE_PATH)
+    if data is None:
+        return ""
+    sid = data.get("sid")
+    at = finite_float(data.get("at"))
+    if isinstance(sid, str) and sid and at is not None and time.time() - at <= _SESSION_TTL:
+        return sid
     return ""
 
 
 def _store_session(sid: str) -> None:
     if not sid:
         return
-    try:
-        _SESSION_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        _SESSION_CACHE_PATH.write_text(
-            json.dumps({"sid": sid, "at": time.time()}), encoding="utf-8")
-    except OSError:
-        pass
+    with contextlib.suppress(OSError):
+        write_json(_SESSION_CACHE_PATH, {"sid": sid, "at": time.time()}, indent=None)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _IDS = itertools.count(1)
 
@@ -275,7 +271,7 @@ def wait_turn() -> float:
             with contextlib.suppress(OSError, ValueError, KeyError):
                 last = float(json.loads(state.read_text(encoding="utf-8"))["last"])
             send_at = max(now, last + gap)
-            state.write_text(json.dumps({"last": send_at, "pid": os.getpid()}), encoding="utf-8")
+            write_json(state, {"last": send_at, "pid": os.getpid()}, indent=None)
         finally:
             os.close(fd)
             with contextlib.suppress(OSError):
@@ -303,9 +299,8 @@ def _record_actual_send() -> None:
     except (FileExistsError, OSError):
         return
     try:
-        state.write_text(json.dumps({"last": time.time(), "pid": os.getpid()}), encoding="utf-8")
-    except OSError:
-        pass
+        with contextlib.suppress(OSError):
+            write_json(state, {"last": time.time(), "pid": os.getpid()}, indent=None)
     finally:
         with contextlib.suppress(OSError):
             os.close(fd)

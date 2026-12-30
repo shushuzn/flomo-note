@@ -28,7 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import rss_store
-from cli_util import Opt, UsageError, cli_entry, parse_options
+from cli_util import Opt, UsageError, cli_entry, parse_options, write_json
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent
@@ -157,9 +157,7 @@ def prepare(opts: dict) -> int:
             "items": items,
         }
         path = Path(opts["manifest"])
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2),
-                        encoding="utf-8")
+        write_json(path, manifest, indent=2)
         ok_count = sum(1 for item in items if item["fetched"])
         print(f"[批次] 已备 {ok_count}/{len(items)} 条，manifest：{path}")
         if ok_count < len(items):

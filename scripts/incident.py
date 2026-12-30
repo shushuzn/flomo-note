@@ -25,6 +25,11 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from cli_util import write_json  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 
 STATUS_OPEN = "open"
@@ -56,8 +61,7 @@ def _load(path: Path) -> dict:
 
 
 def _save(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json(path, data, indent=2)
 
 
 def _next_id(rows: list[dict]) -> str:

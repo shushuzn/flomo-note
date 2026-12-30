@@ -25,13 +25,10 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import hashlib
-import os
 import re
 import shlex
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -65,25 +62,6 @@ SECTION = re.compile(r"^(新建|更新)\s*[：:]?$")
 
 # 分段里的条目：`- 概念名：一句读者能懂的话。id，标签，实测 N 字`
 BULLET = re.compile(r"^[-*]\s+(?P<body>.+)$")
-
-
-def _atomic_write(path: Path, content: str) -> None:
-    """同目录临时文件 + `os.replace` 原子落盘。
-
-    中途写入/替换失败时清理临时文件并保留旧文件，不留下半截报告。
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp = Path(tmp_name)
-    try:
-        os.close(fd)
-        tmp.write_text(content, encoding="utf-8")
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            tmp.unlink(missing_ok=True)
-        raise
 
 
 def _split_bullet(body: str) -> dict | None:
@@ -459,7 +437,7 @@ def main(argv=None) -> int:
         if args.out:
             out_path = Path(args.out)
             try:
-                _atomic_write(out_path, skeleton)
+                CLI.write_text(out_path, skeleton)
             except OSError as exc:
                 print(f"[报告骨架] 写入失败：{args.out}（{exc}）", file=sys.stderr)
                 return 1
@@ -711,7 +689,7 @@ def main(argv=None) -> int:
         # 末条回复照抄它，不再手写。
         out = Path(args.emit)
         try:
-            _atomic_write(out, text.rstrip() + "\n")
+            CLI.write_text(out, text.rstrip() + "\n")
             digest = hashlib.sha256(out.read_bytes()).hexdigest()[:12]
         except OSError as exc:
             print(f"[报告校验] 写入定稿失败：{args.emit}（{exc}）", file=sys.stderr)

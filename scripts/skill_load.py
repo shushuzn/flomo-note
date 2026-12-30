@@ -25,9 +25,11 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import random
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -83,6 +85,35 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _write_json_atomic(path: Path, payload: dict) -> None:
+    """状态文件原子写（本模块是 cli_util 的惰性依赖，不能再反向 import 它）。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        os.replace(tmp_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+def _read_json_dict(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _finite_ts(raw) -> float | None:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    out = float(raw)
+    return out if math.isfinite(out) else None
+
+
 class SkillDocError(RuntimeError):
     """细则文件读不到或挑不出可引用的行：调用方按失败退出，不用 SystemExit。"""
 
@@ -119,9 +150,7 @@ def issue(root: str | Path | None = None, *, quiet: bool = False) -> int:
     lines, sha = _read_doc(base)
     line_no = _pick_line(lines)
     payload = {"line": line_no, "sha256": sha, "ts": int(time.time()), "doc": str(doc_path(base))}
-    state = _state_dir(base)
-    state.mkdir(parents=True, exist_ok=True)
-    _challenge_path(base).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    _write_json_atomic(_challenge_path(base), payload)
     if not quiet:
         print(f"[加载] {DOC_NAME} 共 {len(lines)} 行，sha256 {sha[:12]}")
         print(f"[加载] 待引用行：第 {line_no} 行（不打印原文）")
@@ -140,16 +169,18 @@ def confirm(root: str | Path | None = None, quote: str = "") -> int:
     if not challenge_path.exists():
         print("[阻塞] 还没有挑战：先跑 python3 scripts/skill_load.py 取行号", file=sys.stderr)
         return 1
-    try:
-        challenge = json.loads(challenge_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        print(f"[阻塞] 挑战文件读不出来（{exc}）：重跑 python3 scripts/skill_load.py", file=sys.stderr)
+    challenge = _read_json_dict(challenge_path)
+    if challenge is None:
+        print("[阻塞] 挑战文件读不出来：重跑 python3 scripts/skill_load.py", file=sys.stderr)
         return 1
     lines, sha = _read_doc(base)
     if sha != challenge.get("sha256"):
         print("[阻塞] SKILL.md 在取证期间改过：重新取挑战再引一行", file=sys.stderr)
         return 1
-    line_no = int(challenge.get("line") or 0)
+    try:
+        line_no = int(challenge.get("line") or 0)
+    except (TypeError, ValueError):
+        line_no = 0
     if not 1 <= line_no <= len(lines):
         print(f"[阻塞] 挑战行号 {line_no} 超出全文 {len(lines)} 行：重新取证", file=sys.stderr)
         return 1
@@ -168,7 +199,7 @@ def confirm(root: str | Path | None = None, quote: str = "") -> int:
         "quote_len": len(given),
         "doc": str(doc_path(base)),
     }
-    _token_path(base).write_text(json.dumps(token, ensure_ascii=False), encoding="utf-8")
+    _write_json_atomic(_token_path(base), token)
     with contextlib.suppress(OSError):
         _challenge_path(base).unlink()
     hours = _ttl() / 3600
@@ -183,12 +214,12 @@ def status(root: str | Path | None = None) -> int:
     if not path.exists():
         print("[加载] 无凭证：先跑 python3 scripts/skill_load.py，再 --quote 回填该行原文")
         return 1
-    try:
-        token = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        print(f"[加载] 凭证读不出来（{exc}）：重新取证")
+    token = _read_json_dict(path)
+    ts = _finite_ts(token.get("ts")) if token is not None else None
+    if token is None or ts is None:
+        print("[加载] 凭证读不出来：重新取证")
         return 1
-    age = time.time() - float(token.get("ts") or 0)
+    age = time.time() - ts
     cur = _sha256(doc_path(base))
     same = cur == token.get("sha256")
     if not same:
@@ -211,15 +242,14 @@ def guard(root: str | Path | None = None, *, quiet: bool = False) -> int:
     elif not doc_path(base).exists():
         reason = f"{DOC_NAME} 不存在"
     else:
-        try:
-            token = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            token = {}
+        token = _read_json_dict(path)
+        ts = _finite_ts(token.get("ts")) if token is not None else None
+        if token is None or ts is None:
             reason = "凭证读不出来"
-        if not reason:
+        else:
             if _sha256(doc_path(base)) != token.get("sha256"):
                 reason = f"{DOC_NAME} 改过之后没重读"
-            elif time.time() - float(token.get("ts") or 0) > _ttl():
+            elif time.time() - ts > _ttl():
                 reason = f"凭证已过期（上限 {_ttl() / 3600:g} 小时）"
     if not reason:
         return 0

@@ -44,7 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import net_util
 import receipt_util
-from cli_util import Opt, UsageError, cli_entry, parse_options
+from cli_util import Opt, UsageError, cli_entry, parse_options, write_json
 
 DEFAULT_ENGINES = ("sogou", "bing", "baidu")
 DEFAULT_TIMEOUT = 25.0
@@ -461,10 +461,9 @@ def main(argv=None) -> int:
 
     if ns["json_out"]:
         out = Path(ns["json_out"])
-        out.parent.mkdir(parents=True, exist_ok=True)
         payload = dict(report)
         payload["results"] = report["results"][:max_results]
-        out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json(out, payload, indent=2)
         print(f"[文件] {out}")
     if report["engine_used"]:
         receipt = receipt_util.add(query, report["results"][:max_results],

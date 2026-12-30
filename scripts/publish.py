@@ -75,6 +75,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import difflib
 import hashlib
 import json
@@ -752,7 +753,7 @@ def _write_snapshot(memo_id: str, before: str) -> Path | None:
     try:
         PAYLOAD.parent.mkdir(parents=True, exist_ok=True)
         path = PAYLOAD.parent / f"update_before_{memo_id}.txt"
-        path.write_text(before, encoding="utf-8")
+        CLI.write_text(path, before)
         return path
     except OSError as exc:
         print(f"[告警] 改前快照未落盘：{exc}（差异比对仍可继续，但事后无原文可查）",
@@ -769,8 +770,7 @@ def _read_target(run, memo_id: str, step_title: str, prefix: str = "") -> tuple[
     """
     _step(prefix + step_title + f"（{memo_id}）")
     req = PAYLOAD.with_name("publish_target.json")
-    req.parent.mkdir(parents=True, exist_ok=True)
-    req.write_text(json.dumps({"ids": [memo_id]}, ensure_ascii=False), encoding="utf-8")
+    CLI.write_json(req, {"ids": [memo_id]}, indent=None)
     code, out, err = run([PY, str(SCRIPT_DIR / "flomo_client.py"), "memo_batch_get",
                           "--file", str(req)], timeout=120)
     if code != 0:
@@ -953,19 +953,15 @@ def _invalidate_read_caches() -> None:
 
 def _record_last_id(memo_id: str) -> None:
     """把刚写成功的 id 落盘，供后续 verify_card / dedup 用 `--id -` 读。"""
-    try:
-        LAST_ID_FILE.parent.mkdir(parents=True, exist_ok=True)
-        LAST_ID_FILE.write_text(memo_id.strip() + "\n", encoding="utf-8")
-    except OSError:
-        # 落盘失败不影响写云结果：调用方仍能从 stdout 读到 id
-        pass
+    # 落盘失败不影响写云结果：调用方仍能从 stdout 读到 id
+    with contextlib.suppress(OSError):
+        CLI.write_text(LAST_ID_FILE, memo_id.strip() + "\n")
 
 
 def _create_card(run, body: str, prefix: str = "") -> tuple[int, str, bool]:
     """建卡：只发一次。返回 (退出码, id, 是否幂等复用)。"""
     _step(prefix + "③ 建卡 memo_create（只发一次，失败不重发）")
-    PAYLOAD.parent.mkdir(parents=True, exist_ok=True)
-    PAYLOAD.write_text(json.dumps({"content": body}, ensure_ascii=False), encoding="utf-8")
+    CLI.write_json(PAYLOAD, {"content": body}, indent=None)
     started = time.time()
     code, out, err = run([PY, str(SCRIPT_DIR / "flomo_client.py"), "memo_create",
                           "--file", str(PAYLOAD)], timeout=180)
@@ -1006,9 +1002,7 @@ def _create_card(run, body: str, prefix: str = "") -> tuple[int, str, bool]:
 def _update_card(run, memo_id: str, body: str, prefix: str = "") -> tuple[int, str, bool]:
     """覆盖更新：同样只发一次。返回 (退出码, id, 是否幂等复用) 以对齐建卡那路的签名。"""
     _step(prefix + f"④ 覆盖更新 memo_update（{memo_id}，只发一次）")
-    PAYLOAD.parent.mkdir(parents=True, exist_ok=True)
-    PAYLOAD.write_text(json.dumps({"id": memo_id, "content": body}, ensure_ascii=False),
-                       encoding="utf-8")
+    CLI.write_json(PAYLOAD, {"id": memo_id, "content": body}, indent=None)
     started = time.time()
     code, out, err = run([PY, str(SCRIPT_DIR / "flomo_client.py"), "memo_update",
                           "--file", str(PAYLOAD)], timeout=180)

@@ -17,11 +17,16 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
+import sys
 import time
 from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from cli_util import write_json  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 KEEP_CLOSED = 50
@@ -82,21 +87,6 @@ def _store_lock(path: Path, timeout: float = 30.0):
             mutex.unlink()
 
 
-def _write_json_atomic(path: Path, data: dict, indent: int = 1) -> None:
-    """先写同目录临时文件再 os.replace，避免半截 JSON 被另一个进程读到。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}.", suffix=".json")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=indent)
-            fh.write("\n")
-        os.replace(tmp, path)
-    except BaseException:
-        with suppress(OSError):
-            os.unlink(tmp)
-        raise
-
-
 def _save(path: Path, data: dict) -> None:
     rounds = data["rounds"]
     # 整体保持时间正序，**不按「未关闭 / 已关闭」分段拼接**。
@@ -119,7 +109,7 @@ def _save(path: Path, data: dict) -> None:
         drop = {id(r) for r in closed_sorted[:overflow]}
         ordered = [r for r in ordered if id(r) not in drop]
     data["rounds"] = ordered
-    _write_json_atomic(path, data, indent=2)
+    write_json(path, data, indent=2)
 
 
 def pending() -> list[dict]:
@@ -232,7 +222,7 @@ def record_update(memo_id: str) -> None:
         data = _load_updates(path)
         if memo_id not in data["ids"]:
             data["ids"].append(memo_id)
-        _write_json_atomic(path, data)
+        write_json(path, data)
 
 
 def peek_updates() -> list[str]:
@@ -284,7 +274,7 @@ def record_create(memo_id: str, ts: int | None = None) -> None:
         now = int(ts if ts is not None else datetime.now().timestamp())
         if memo_id not in data:
             data[memo_id] = now
-        _write_json_atomic(path, {"ids": data})
+        write_json(path, {"ids": data})
 
 
 def peek_creates() -> dict[str, int]:
@@ -403,7 +393,7 @@ def add_backlog(items: list[dict], url: str = "", article: str = "") -> list[str
             data["items"].append(entry)
             added.append(name)
         if added or changed:
-            _write_json_atomic(path, data, indent=2)
+            write_json(path, data, indent=2)
     return added
 
 
@@ -424,7 +414,7 @@ def remove_backlog(names: list[str]) -> list[str]:
                 keep.append(it)
         if removed:
             data["items"] = keep
-            _write_json_atomic(path, data, indent=2)
+            write_json(path, data, indent=2)
     return removed
 
 
@@ -474,7 +464,7 @@ def mark_backlog_attempt(names: list[str]) -> list[str]:
                 it["state"] = "in_progress"
                 marked.append(it["name"])
         if marked:
-            _write_json_atomic(path, data, indent=2)
+            write_json(path, data, indent=2)
     return marked
 
 

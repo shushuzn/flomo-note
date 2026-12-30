@@ -286,7 +286,7 @@ def _apply_fix(client: FlomoClient, memo_id: str, expected: str,
         return False, "正文已变化，未写入"
     try:
         result = client.tool("memo_update", {"id": memo_id, "content": fixed})
-    except FlomoError as exc:
+    except Exception as exc:  # noqa: BLE001 — 写云异常一律按是否可能落库分类，不中断整批
         if getattr(exc, "request_sent", None) is False:
             return False, f"写入请求未发出，未写云：{exc}"
         return False, ("写入请求异常，状态未知（可能已落库）——"

@@ -13,10 +13,15 @@ publish 与 verify_card 都过、exit_confirm 也照常关账，于是「写完�
 """
 from __future__ import annotations
 
-import json
 import os
+import sys
 import time
 from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from cli_util import finite_float, read_json_dict, write_json  # noqa: E402
 
 DEFAULT_TTL_HOURS = 24.0
 ROOT = Path(__file__).resolve().parent.parent
@@ -44,7 +49,7 @@ def record(memo_id: str, *, kind: str = "dedup-id", dir_path=None, now=None) -> 
     path = target / f"{memo_id}.json"
     payload = {"id": memo_id, "kind": kind,
                "ts": int(time.time() if now is None else now)}
-    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    write_json(path, payload, indent=None)
     return path
 
 
@@ -53,12 +58,13 @@ def seen(memo_id: str, *, dir_path=None, now=None) -> bool:
     path = _dir(dir_path) / f"{memo_id.strip()}.json"
     if not path.exists():
         return False
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        ts = float(payload.get("ts") or 0)
-    except (json.JSONDecodeError, OSError, ValueError):
+    payload = read_json_dict(path)
+    if payload is None:
         # 坏凭证读不出时间戳，不能拿文件 mtime 顶上——刚写坏的也「新鲜」，
         # 等于让一条读不懂的记录替复盘背书。
+        return False
+    ts = finite_float(payload.get("ts"))
+    if ts is None:
         return False
     now = time.time() if now is None else now
     return 0 <= now - ts <= ttl_seconds()

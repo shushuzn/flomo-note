@@ -18,11 +18,16 @@
 """
 from __future__ import annotations
 
-import json
 import os
+import sys
 import time
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from cli_util import finite_float, read_json, write_json  # noqa: E402
 
 DEFAULT_PATH = Path(".workbuddy/search_receipts.json")
 DEFAULT_TTL_HOURS = 24.0
@@ -57,12 +62,11 @@ def canonical(url: str) -> str:
 
 def load(path=None) -> list:
     p = _path(path)
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
+    data = read_json(p)
     items = data.get("receipts") if isinstance(data, dict) else data
-    return items if isinstance(items, list) else []
+    if not isinstance(items, list):
+        return []
+    return [x for x in items if isinstance(x, dict)]
 
 
 def add(query: str, results: list, *, engine=None, source="search_web",
@@ -84,8 +88,7 @@ def add(query: str, results: list, *, engine=None, source="search_web",
         ],
     })
     items = items[-MAX_RECEIPTS:]
-    p.write_text(json.dumps({"receipts": items}, ensure_ascii=False, indent=1),
-                 encoding="utf-8")
+    write_json(p, {"receipts": items}, indent=1)
     return p
 
 
@@ -108,17 +111,25 @@ def find_url(url: str, *, path=None, now=None) -> tuple[bool, str]:
         return False, "还没有任何检索回执"
     newest = None
     for item in reversed(items):
-        hits = [r for r in (item.get("results") or []) if canonical(r.get("url", "")) == want]
+        if not isinstance(item, dict):
+            continue
+        results = item.get("results")
+        if not isinstance(results, list):
+            continue
+        hits = [r for r in results
+                if isinstance(r, dict) and canonical(str(r.get("url") or "")) == want]
         if not hits:
             continue
-        ts = item.get("ts") or 0
-        age = now - float(ts)
+        ts = finite_float(item.get("ts"))
+        if ts is None:
+            continue
+        age = now - ts
         newest = newest if newest is not None else age
         if age <= limit:
             return True, f"回执查询「{item.get('query')}」，{int(age // 60)} 分钟前"
     if newest is None:
         return False, "回执里没有这个地址"
-    return False, f"最早一条回执也已 {int(newest // 3600)} 小时前，超过 {ttl_seconds() // 3600:g} 小时有效期"
+    return False, f"最近一条回执也已 {int(newest // 3600)} 小时前，超过 {ttl_seconds() // 3600:g} 小时有效期"
 
 
 def check_terms(terms: list, *, path=None, now=None) -> list[str]:

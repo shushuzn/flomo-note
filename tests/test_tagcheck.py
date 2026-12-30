@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent / "scripts"
@@ -281,6 +282,102 @@ def test_search_cache_memory_ttl():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_cache_corrupt_shapes():
+    """合法 JSON 但结构不对/时间戳坏/名字字段坏，一律按未命中并能在写入时自愈。"""
+    TI = sys.modules["tag_index"]
+    tmp = Path(tempfile.mkdtemp())
+    saved_tree, saved_search, saved_mem = (
+        TI._CACHE_PATH, TI._SEARCH_CACHE_PATH, dict(TI._SEARCH_MEM))
+    try:
+        TI._CACHE_PATH = tmp / "tagtree.json"
+        TI._SEARCH_CACHE_PATH = tmp / "tag_search.json"
+        TI._SEARCH_MEM.clear()
+        tc, sc = TI._CACHE_PATH, TI._SEARCH_CACHE_PATH
+
+        tc.write_text("[]", encoding="utf-8")
+        check("标签树缓存根非对象按未命中", TI._cache_read("AI") is None)
+        tc.write_text(json.dumps({"AI": []}), encoding="utf-8")
+        check("标签树缓存条目非对象按未命中", TI._cache_read("AI") is None)
+        tc.write_text(json.dumps({"AI": {"names": ["AI/Agent"], "total": 1, "at": "坏"}}),
+                      encoding="utf-8")
+        check("标签树缓存时间戳非数字按未命中", TI._cache_read("AI") is None)
+        tc.write_text(json.dumps({"AI": {"names": "AI/Agent", "total": 1,
+                                         "at": time.time()}}), encoding="utf-8")
+        check("标签树缓存 names 非列表按未命中", TI._cache_read("AI") is None)
+        tc.write_text(json.dumps({"AI": {"names": ["AI/Agent"], "total": "坏",
+                                         "at": time.time()}}), encoding="utf-8")
+        check("标签树缓存 total 非法按未命中", TI._cache_read("AI") is None)
+
+        tc.write_text("[]", encoding="utf-8")
+        TI._cache_write("AI", TI.TopSlice(top="AI", names=["AI/Agent"], total=1))
+        data = json.loads(tc.read_text(encoding="utf-8"))
+        check("坏根文件的缓存写入会自愈成对象", data.get("AI", {}).get("names") == ["AI/Agent"], data)
+
+        now = time.time()
+        tc.write_text(json.dumps({
+            "BAD": {"names": [], "at": "坏"},
+            "AI": {"names": ["AI/Agent"], "total": 1, "at": now},
+        }), encoding="utf-8")
+        TI._cache_write("科技", TI.TopSlice(top="科技", names=["科技/测试"], total=1))
+        data = json.loads(tc.read_text(encoding="utf-8"))
+        check("写缓存时清掉坏条目并保留好条目",
+              "BAD" not in data and "AI" in data and "科技" in data, sorted(data))
+
+        key = ("词", 5)
+        sc.write_text("[]", encoding="utf-8")
+        check("搜索缓存根非对象按未命中", TI._search_cache_read(key) is None)
+        sc.write_text(json.dumps({f"{key[0]}|{key[1]}": {"names": ["x"], "at": "坏"}}),
+                      encoding="utf-8")
+        check("搜索缓存时间戳非数字按未命中", TI._search_cache_read(key) is None)
+        sc.write_text(json.dumps({f"{key[0]}|{key[1]}": {"names": "x", "at": now}}),
+                      encoding="utf-8")
+        check("搜索缓存 names 非列表按未命中", TI._search_cache_read(key) is None)
+        sc.write_text("[]", encoding="utf-8")
+        TI._search_cache_write(key, ["新"])
+        data = json.loads(sc.read_text(encoding="utf-8"))
+        check("搜索缓存坏文件写入会自愈", data.get(f"{key[0]}|{key[1]}", {}).get("names") == ["新"], data)
+
+        class BadTotalClient(FakeClient):
+            def tree(self, prefix=None):
+                return {"tags": ["AI/Agent"], "total": "坏"}
+
+        sl = TI.fetch_top(BadTotalClient(["AI/Agent"]), "AI")
+        check("回包 total 无法解析不崩、记为取不到",
+              bool(sl.error) and "total" in sl.error and not sl.ok, sl)
+        class NegativeTotalClient(FakeClient):
+            def tree(self, prefix=None):
+                return {"tags": ["AI/Agent"], "total": -1}
+
+        sl2 = TI.fetch_top(NegativeTotalClient(["AI/Agent"]), "AI")
+        check("回包 total 为负数不崩、记为取不到", bool(sl2.error) and not sl2.ok, sl2)
+    finally:
+        TI._CACHE_PATH, TI._SEARCH_CACHE_PATH = saved_tree, saved_search
+        TI._SEARCH_MEM.clear()
+        TI._SEARCH_MEM.update(saved_mem)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_cache_concurrent_writes():
+    """并发取多个顶层时，缓存读改写串行化，不能互相覆盖只剩最后一个。"""
+    TI = sys.modules["tag_index"]
+    tmp = Path(tempfile.mkdtemp())
+    saved_tree = TI._CACHE_PATH
+    try:
+        TI._CACHE_PATH = tmp / "tagtree.json"
+        tops = [f"T{i}" for i in range(16)]
+
+        def write_one(top):
+            TI._cache_write(top, TI.TopSlice(top=top, names=[f"{top}/a"], total=1))
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(write_one, tops))
+        data = json.loads(TI._CACHE_PATH.read_text(encoding="utf-8"))
+        check("并发写标签树缓存不丢顶层", set(tops) <= set(data), sorted(data))
+    finally:
+        TI._CACHE_PATH = saved_tree
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_grep_lists_matches():
     code, out, _err = run(["--grep", "Agent|测试"], FakeClient(TAGS))
     check("--grep 命中：退出码 0", code == 0, code)
@@ -370,7 +467,8 @@ if __name__ == "__main__":
                test_top_slice_truncated_unverifiable,
                test_grep_truncated_warns, test_grep_full_joins_tops, test_hash_prefix_and_split,
                test_content_only_shape, test_tag_index_split_and_collect,
-               test_search_cache_memory_ttl, test_grep_lists_matches, test_grep_no_hit, test_grep_with_tags,
+               test_search_cache_memory_ttl, test_cache_corrupt_shapes,
+               test_cache_concurrent_writes, test_grep_lists_matches, test_grep_no_hit, test_grep_with_tags,
                test_written_differently, test_fullwidth_slash_not_depth_error,
                test_case_only_top_exists, test_bad_limit, test_duplicate_flag,
                test_empty_grep, test_missing_value_and_unknown):

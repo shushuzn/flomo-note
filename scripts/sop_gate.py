@@ -94,7 +94,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import round_ledger
-from cli_util import cli_entry
+from cli_util import cli_entry, finite_float, read_json_dict, write_json
 from flomo_client import (
     BATCH_GET_MAX,
     FlomoClient,
@@ -422,13 +422,16 @@ def _fetch_memos(client, ids):
 
 def _cache_get(mid: str) -> str:
     """取本地全文缓存；过期或缺失返回空串（调用方据此回落到联网取全文）。"""
-    try:
-        data = json.loads(_FULLTEXT_CACHE.read_text(encoding="utf-8"))
-        ent = data.get(mid) or {}
-        if ent.get("content") and time.time() - float(ent.get("at", 0)) < _FULLTEXT_TTL:
-            return ent["content"]
-    except (OSError, ValueError, TypeError):
-        pass
+    data = read_json_dict(_FULLTEXT_CACHE)
+    if data is None:
+        return ""
+    ent = data.get(mid)
+    if not isinstance(ent, dict):
+        return ""
+    content = ent.get("content")
+    at = finite_float(ent.get("at"))
+    if isinstance(content, str) and content and at is not None and time.time() - at < _FULLTEXT_TTL:
+        return content
     return ""
 
 
@@ -436,20 +439,23 @@ def _cache_put(pairs: dict) -> None:
     """写入本次新取的全文，顺带清掉过期项，避免文件无限长大。"""
     if not pairs:
         return
-    try:
-        data = json.loads(_FULLTEXT_CACHE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
+    data = read_json_dict(_FULLTEXT_CACHE) or {}
     now = time.time()
+    clean: dict[str, dict] = {}
+    for key, ent in data.items():
+        if not isinstance(key, str) or not isinstance(ent, dict):
+            continue
+        at = finite_float(ent.get("at"))
+        if at is None or now - at >= _FULLTEXT_TTL:
+            continue
+        if not isinstance(ent.get("content"), str):
+            continue
+        clean[key] = ent
     for mid, txt in pairs.items():
-        data[mid] = {"content": txt, "at": now}
-    data = {k: v for k, v in data.items()
-            if isinstance(v, dict) and now - float(v.get("at", 0)) < _FULLTEXT_TTL}
-    try:
-        _FULLTEXT_CACHE.parent.mkdir(parents=True, exist_ok=True)
-        _FULLTEXT_CACHE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    except OSError:
-        pass  # 缓存写不进去只影响速度，不影响判定：下一次照常联网回取
+        clean[str(mid)] = {"content": txt, "at": now}
+    # 缓存写不进去只影响速度，不影响判定：下一次照常联网回取
+    with contextlib.suppress(OSError):
+        write_json(_FULLTEXT_CACHE, clean, indent=None)
 
 
 def _check_tags(tags, tagline, blockers, notes, *, index=None):
@@ -655,14 +661,19 @@ def _sweep_key(params, max_pages):
 
 
 def _sweep_cache_load(key):
-    try:
-        data = json.loads(_SWEEP_CACHE_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    data = read_json_dict(_SWEEP_CACHE_PATH)
+    if data is None:
         return None
     ent = data.get(key)
-    if not ent or time.time() - float(ent.get("at", 0)) > _SWEEP_TTL:
+    if not isinstance(ent, dict):
         return None
-    return [dict(m) for m in ent.get("memos") or []], bool(ent.get("truncated"))
+    at = finite_float(ent.get("at"))
+    if at is None or time.time() - at > _SWEEP_TTL:
+        return None
+    memos = ent.get("memos")
+    if not isinstance(memos, list) or not all(isinstance(m, dict) for m in memos):
+        return None
+    return [dict(m) for m in memos], bool(ent.get("truncated"))
 
 
 def _sweep_cache_store(key, memos, truncated):
@@ -672,25 +683,27 @@ def _sweep_cache_store(key, memos, truncated):
     合计就是整条命令超时的来源）。翻页结果只与查询参数有关，10 分钟内足够稳定。
     过期项在写入时顺手清掉，避免文件无限长大。
     """
-    try:
-        data = json.loads(_SWEEP_CACHE_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
+    data = read_json_dict(_SWEEP_CACHE_PATH) or {}
     now = time.time()
-    data = {k: v for k, v in data.items()
-            if isinstance(v, dict) and now - float(v.get("at", 0)) <= _SWEEP_TTL}
+    clean: dict[str, dict] = {}
+    for k, v in data.items():
+        if not isinstance(v, dict):
+            continue
+        at = finite_float(v.get("at"))
+        if at is None or now - at > _SWEEP_TTL:
+            continue
+        if not isinstance(v.get("memos"), list):
+            continue
+        clean[k] = v
     trimmed = []
     for m in memos:
         ent = {f: m.get(f) for f in _SWEEP_KEEP_FIELDS if m.get(f) is not None}
         if isinstance(ent.get("content"), str):
             ent["content"] = ent["content"][:4000]
         trimmed.append(ent)
-    data[key] = {"at": now, "memos": trimmed, "truncated": truncated}
-    try:
-        _SWEEP_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        _SWEEP_CACHE_PATH.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    except OSError:
-        pass
+    clean[key] = {"at": now, "memos": trimmed, "truncated": truncated}
+    with contextlib.suppress(OSError):
+        write_json(_SWEEP_CACHE_PATH, clean, indent=None)
 
 
 def _sweep_memos(client, params, max_pages=SWEEP_MAX_PAGES):
@@ -1493,8 +1506,7 @@ def main():
         gate["no_gate_reason"] = args.allow_no_gate
         notes.append(f"降级授权·{args.allow_no_gate}")
     out = Path(args.out) if args.out else (GATE_DIR / f"{sig_key}.json")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(gate, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json(out, gate, indent=2)
     print(f"[通过] 闸门全过，凭证已写入 {out}")
     return 0
 

@@ -594,12 +594,12 @@ def _run_all() -> int:
     emit_dir = Path(tempfile.mkdtemp(prefix="rc_atomic_"))
     emit_target = emit_dir / "final.txt"
     emit_target.write_text("旧的定稿\n", encoding="utf-8")
-    real_replace = _rcpre.os.replace
+    real_replace = _rcpre.CLI.os.replace
 
     def _boom_replace(_src, _dst):
         raise OSError("disk full")
 
-    _rcpre.os.replace = _boom_replace
+    _rcpre.CLI.os.replace = _boom_replace
     try:
         c, _o, e = _capture(["--text", good, "--url", URL, "--emit", str(emit_target)])
         leftovers = [x.name for x in emit_dir.iterdir() if x.name.endswith(".tmp")]
@@ -608,7 +608,7 @@ def _run_all() -> int:
               and emit_target.read_text(encoding="utf-8") == "旧的定稿\n"
               and not leftovers, (c, e, leftovers))
     finally:
-        _rcpre.os.replace = real_replace
+        _rcpre.CLI.os.replace = real_replace
 
     print(f"\n{sum(RESULTS)}/{len(RESULTS)} 通过")
     return 0 if all(RESULTS) else 1

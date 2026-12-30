@@ -387,9 +387,10 @@ def test_fix_preview_and_apply_cases():
           + ("" if ok5 else f"  <- rc={rc5}, updates={c5.updates}, err={err5.getvalue()[:240]}"))
 
     class BatchFixClient:
-        def __init__(self, rows, fail_ids):
+        def __init__(self, rows, fail_ids, error=None):
             self.rows = dict(rows)
             self.fail_ids = set(fail_ids)
+            self.error = error
             self.updates = []
 
         def tool(self, name, args=None):
@@ -402,6 +403,8 @@ def test_fix_preview_and_apply_cases():
                 mid = args["id"]
                 self.updates.append(dict(args))
                 if mid in self.fail_ids:
+                    if self.error is not None:
+                        raise self.error
                     raise FlomoError("模拟写入超时")
                 self.rows[mid] = args["content"]
                 return {"structuredContent": {"id": mid}}
@@ -419,7 +422,37 @@ def test_fix_preview_and_apply_cases():
            and c6.rows["A"] == dirty and legacy_audit.audit_one(c6.rows["B"]) == [])
     print(("PASS" if ok6 else "FAIL") + "  单张写异常不中断整批且提示先回读确认"
           + ("" if ok6 else f"  <- rc={rc6}, updates={c6.updates}, out={out6.getvalue()[-200:]}, err={err6.getvalue()[:200]}"))
-    return ok1 and ok2 and ok3 and ok4 and ok5 and ok6
+
+    class RawWriteError(RuntimeError):
+        pass
+
+    c7 = BatchFixClient({"A": dirty, "B": dirty}, fail_ids={"A"},
+                        error=RawWriteError("模拟意外中断"))
+    out7, err7 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out7), contextlib.redirect_stderr(err7):
+        rc7 = legacy_audit.main(["--ids", "A,B", "--current", "A",
+                                 "--fix-apply", "--confirm-fix"], client=c7)
+    ok7 = (rc7 == 1 and "[失败] A" in err7.getvalue()
+           and "状态未知" in err7.getvalue() and "禁止直接重发" in err7.getvalue()
+           and "[已修复] B" in out7.getvalue() and c7.rows["A"] == dirty)
+    print(("PASS" if ok7 else "FAIL") + "  非 FlomoError 写异常也提示状态未知、禁止重发"
+          + ("" if ok7 else f"  <- rc={rc7}, err={err7.getvalue()[:260]}"))
+
+    class NotSentError(Exception):
+        request_sent = False
+
+    c8 = BatchFixClient({"A": dirty, "B": dirty}, fail_ids={"A"},
+                        error=NotSentError("模拟连接未发出"))
+    out8, err8 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out8), contextlib.redirect_stderr(err8):
+        rc8 = legacy_audit.main(["--ids", "A,B", "--current", "A",
+                                 "--fix-apply", "--confirm-fix"], client=c8)
+    ok8 = (rc8 == 1 and "请求未发出，未写云" in err8.getvalue()
+           and "禁止直接重发" not in err8.getvalue()
+           and "[已修复] B" in out8.getvalue() and c8.rows["A"] == dirty)
+    print(("PASS" if ok8 else "FAIL") + "  非 FlomoError 明确未发出时不误报禁止重发"
+          + ("" if ok8 else f"  <- rc={rc8}, err={err8.getvalue()[:260]}"))
+    return ok1 and ok2 and ok3 and ok4 and ok5 and ok6 and ok7 and ok8
 
 
 def run_case(name, content, want):

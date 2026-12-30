@@ -1150,6 +1150,24 @@ def run_session_reuse_cases():
             FC.FlomoClient.init(c3, reuse=False)
             RESULTS.append(("关闭复用·直接握手",
                             methods3 == ["initialize", "notifications/initialized"]))
+
+            path.write_text("[]", encoding="utf-8")
+            RESULTS.append(("会话缓存非对象按无缓存处理", FC._load_session() == ""))
+            path.write_text(json.dumps({"sid": "SID-BAD", "at": "坏"}), encoding="utf-8")
+            RESULTS.append(("会话缓存时间戳非法按无缓存处理", FC._load_session() == ""))
+
+            c4 = object.__new__(FC.FlomoClient)
+            methods4: list[str] = []
+
+            def corrupt_post(payload, with_session=True, idempotent=True):
+                methods4.append(str(payload.get("method")))
+                return {"ok": True}
+
+            path.write_text("[]", encoding="utf-8")
+            c4._post = corrupt_post
+            FC.FlomoClient.init(c4)
+            RESULTS.append(("会话缓存结构损坏·回落完整握手不崩",
+                            methods4 == ["initialize", "notifications/initialized"]))
         finally:
             FC._SESSION_CACHE_PATH = saved
 

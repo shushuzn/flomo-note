@@ -67,7 +67,27 @@ try:
         "results": [{"title": "旧页", "url": "https://example.org/old"}]}]},
         ensure_ascii=False), encoding="utf-8")
     ok, why = receipt_util.find_url("https://example.org/old", path=old)
-    check("过期回执失效", not ok and "小时前" in why, why)
+    check("过期回执失效", not ok and "小时前" in why and "最近一条" in why, why)
+
+    # ⑤b 回执文件里混入非对象条目、非数字时间戳、非列表 results：跳过坏项，不崩
+    corrupt = tmp / "corrupt.json"
+    corrupt.write_text(json.dumps({"receipts": [
+        ["不是对象"],
+        {"ts": "坏", "query": "坏时间", "results": [
+            {"title": "坏时间页", "url": "https://example.org/badts"}]},
+        {"ts": int(time.time()), "query": "坏结果", "results": "不是列表"},
+        {"ts": int(time.time()), "query": "好回执", "results": [
+            {"title": "好页", "url": "https://example.org/good"}]},
+    ]}, ensure_ascii=False), encoding="utf-8")
+    ok_bad, why_bad = receipt_util.find_url("https://example.org/badts", path=corrupt)
+    check("坏时间戳回执不崩且不冒充有效", not ok_bad and "回执" in why_bad, why_bad)
+    ok_good, why_good = receipt_util.find_url("https://example.org/good", path=corrupt)
+    check("坏条目存在时仍能认到后面的好回执", ok_good, why_good)
+    check("load 过滤非对象条目", len(receipt_util.load(corrupt)) == 3,
+          receipt_util.load(corrupt))
+    arr = tmp / "arr_root.json"
+    arr.write_text("[1, 2]", encoding="utf-8")
+    check("回执根为非列表按空处理", receipt_util.load(arr) == [])
 
     # ⑥ 空回执与空地址都不假装通过
     ok, why = receipt_util.find_url("https://example.org/a", path=tmp / "none.json")

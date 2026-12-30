@@ -18,9 +18,9 @@
 from __future__ import annotations
 
 import contextlib
-import json
 import re
 import sys
+import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -29,6 +29,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+from cli_util import finite_float, read_json_dict, write_json  # noqa: E402
 from flomo_client import FlomoClient, tool_data  # noqa: E402
 
 DEFAULT_LIMIT = 1000
@@ -85,6 +86,9 @@ _SEARCH_CACHE_TTL = 7200
 # 内存项同样带写入时间戳，按 `_SEARCH_CACHE_TTL` 过期；不能只在进程退出或
 # `invalidate_caches()` 时清，否则长驻服务进程会无限期返回旧标签名。
 _SEARCH_MEM: dict[tuple[str, int], tuple[list[str], float]] = {}
+# 同一进程里 `collect()` 会并发取多个顶层，各自读整份缓存文件再写回会互相覆盖；
+# 用锁把「读—改—写」串行化，跨进程仍由临时文件 + os.replace 保证不出现半截 JSON。
+_CACHE_LOCK = threading.Lock()
 
 
 def invalidate_caches() -> None:
@@ -93,36 +97,61 @@ def invalidate_caches() -> None:
     TTL 两小时，靠「等它过期」让新建/改名的簇可见是错的：这中间每一张卡都会把
     已存在的簇报成不存在（进而判成「须新建此二级」）。故改标签这一刻直接清盘。
     """
-    _SEARCH_MEM.clear()
-    for path in (_CACHE_PATH, _SEARCH_CACHE_PATH):
-        with contextlib.suppress(OSError):
-            path.unlink()
+    with _CACHE_LOCK:
+        _SEARCH_MEM.clear()
+        for path in (_CACHE_PATH, _SEARCH_CACHE_PATH):
+            with contextlib.suppress(OSError):
+                path.unlink()
+
+
+def _valid_names(raw) -> list[str] | None:
+    if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
+        return None
+    return list(raw)
 
 
 def _cache_read(top: str):
-    try:
-        data = json.loads(_CACHE_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    data = read_json_dict(_CACHE_PATH)
+    if data is None:
         return None
     ent = data.get(top)
-    if not ent:
+    if not isinstance(ent, dict):
         return None
-    if time.time() - float(ent.get("at", 0)) > _CACHE_TTL:
+    names = _valid_names(ent.get("names"))
+    if names is None:
         return None
-    return ent
+    total = ent.get("total")
+    if total is not None and (isinstance(total, bool) or not isinstance(total, int) or total < 0):
+        return None
+    at = finite_float(ent.get("at"))
+    if at is None or time.time() - at > _CACHE_TTL:
+        return None
+    return {"names": names, "total": total, "at": at}
 
 
 def _cache_write(top: str, sl: TopSlice) -> None:
-    try:
-        data = json.loads(_CACHE_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
-    data[top] = {"names": sl.names, "total": sl.total, "at": time.time()}
-    try:
-        _CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        _CACHE_PATH.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    except OSError:
-        pass
+    with _CACHE_LOCK:
+        data = read_json_dict(_CACHE_PATH)
+        if data is None:
+            data = {}
+        now = time.time()
+        clean: dict[str, dict] = {}
+        for key, ent in data.items():
+            if not isinstance(key, str) or not isinstance(ent, dict):
+                continue
+            at = finite_float(ent.get("at"))
+            if at is None or now - at > _CACHE_TTL:
+                continue
+            if _valid_names(ent.get("names")) is None:
+                continue
+            total = ent.get("total")
+            if total is not None and (isinstance(total, bool) or not isinstance(total, int)
+                                      or total < 0):
+                continue
+            clean[key] = ent
+        clean[top] = {"names": list(sl.names), "total": sl.total, "at": now}
+        with contextlib.suppress(OSError):
+            write_json(_CACHE_PATH, clean, indent=None)
 
 
 def fetch_top(client, top: str, limit: int = DEFAULT_LIMIT) -> TopSlice:
@@ -139,8 +168,19 @@ def fetch_top(client, top: str, limit: int = DEFAULT_LIMIT) -> TopSlice:
     except Exception as exc:  # noqa: BLE001 — 读不到≠空簇，交给调用方按 error 判
         return TopSlice(top=top, error=str(exc))
     raw = [str(t) for t in (sc.get("tags") or [])]
-    total = sc.get("total")
-    total = int(total) if total is not None else None
+    total_raw = sc.get("total")
+    total: int | None
+    if total_raw is None:
+        total = None
+    else:
+        if isinstance(total_raw, bool):
+            return TopSlice(top=top, error=f"回包 total 无法解析（{total_raw!r}）")
+        try:
+            total = int(total_raw)
+        except (TypeError, ValueError):
+            return TopSlice(top=top, error=f"回包 total 无法解析（{total_raw!r}）")
+        if total < 0:
+            return TopSlice(top=top, error=f"回包 total 非法（{total_raw!r}）")
     # 截断按「服务端返回条数 vs 服务端总数」判，再本地过滤：过滤掉的属于别的顶层，
     # 若先过滤再比，宽松前缀会让每次都被误判成截断。
     truncated = total is not None and len(raw) < total
@@ -159,39 +199,41 @@ def _search_cache_read(key: tuple[str, int]):
     mem = _SEARCH_MEM.get(key)
     if mem is not None:
         names, at = mem
-        if time.time() - float(at) <= _SEARCH_CACHE_TTL:
+        if finite_float(at) is not None and time.time() - at <= _SEARCH_CACHE_TTL:
             return list(names)
         _SEARCH_MEM.pop(key, None)
-    try:
-        data = json.loads(_SEARCH_CACHE_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    data = read_json_dict(_SEARCH_CACHE_PATH)
+    if data is None:
         return None
     ent = data.get(f"{key[0]}|{key[1]}")
-    if not ent:
+    if not isinstance(ent, dict):
         return None
-    at = float(ent.get("at", 0))
-    if time.time() - at > _SEARCH_CACHE_TTL:
+    disk_names = _valid_names(ent.get("names"))
+    disk_at = finite_float(ent.get("at"))
+    if disk_names is None or disk_at is None or time.time() - disk_at > _SEARCH_CACHE_TTL:
         return None
-    names = [str(x) for x in (ent.get("names") or [])]
-    _SEARCH_MEM[key] = (list(names), at)
-    return names
+    _SEARCH_MEM[key] = (list(disk_names), disk_at)
+    return disk_names
 
 
 def _search_cache_write(key: tuple[str, int], names: list[str]) -> None:
-    now = time.time()
-    _SEARCH_MEM[key] = (list(names), now)
-    try:
-        data = json.loads(_SEARCH_CACHE_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
-    data = {k: v for k, v in data.items()
-            if isinstance(v, dict) and now - float(v.get("at", 0)) <= _SEARCH_CACHE_TTL}
-    data[f"{key[0]}|{key[1]}"] = {"names": names, "at": now}
-    try:
-        _SEARCH_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        _SEARCH_CACHE_PATH.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    except OSError:
-        pass
+    with _CACHE_LOCK:
+        now = time.time()
+        _SEARCH_MEM[key] = (list(names), now)
+        data = read_json_dict(_SEARCH_CACHE_PATH) or {}
+        clean: dict[str, dict] = {}
+        for k, v in data.items():
+            if not isinstance(v, dict):
+                continue
+            at = finite_float(v.get("at"))
+            if at is None or now - at > _SEARCH_CACHE_TTL:
+                continue
+            if _valid_names(v.get("names")) is None:
+                continue
+            clean[k] = v
+        clean[f"{key[0]}|{key[1]}"] = {"names": list(names), "at": now}
+        with contextlib.suppress(OSError):
+            write_json(_SEARCH_CACHE_PATH, clean, indent=None)
 
 
 def search_names(client, keyword: str, limit: int = SEARCH_LIMIT) -> list[str]:
