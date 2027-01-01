@@ -84,6 +84,15 @@ _OPTS = [
 # 相邻两个 div（代码高亮块就是三层 div 套按钮 svg），那个边界就被当成容器结尾，
 # 后半个正文整段丢掉，且截断处落在代码块末尾，看起来像正常结束。WordPress 那篇
 # 因此只留下一半（Step 4 之后全丢）。现改为「定位起始标签 + 配平到容器结束」。
+WECHAT_BODY_CHANNEL = "微信正文容器"
+_WECHAT_BODY_ANCHOR = re.compile(r'<div[^>]*\bid=["\']js_content["\'][^>]*>', re.S | re.I)
+_WECHAT_HEAD_NOISE = re.compile(r"^(?:在小说阅读器读本章|去阅读|在公众号小说中沉浸阅读)$")
+_WECHAT_TAIL_NOISE = re.compile(
+    r"^(?:预览时标签不可点|不喜欢|微信扫一扫.*|关注该公众号|知道了|使用小程序|"
+    r"继续滑动看下一个|向上滑动看下一个)$"
+)
+_PUNCT_ONLY = re.compile(r"^[，。：；、,.!?！？\s]+$")
+
 _SITE_ANCHORS = [
     re.compile(r'<div[^>]*\bid=["\']article-body["\'][^>]*>', re.S | re.I),
 ]
@@ -161,6 +170,30 @@ def is_sogou_wechat_link(url: str) -> bool:
     parsed = urllib.parse.urlsplit(url or "")
     return (parsed.netloc.lower() == "weixin.sogou.com"
             and parsed.path.rstrip("/") == "/link")
+
+
+def is_wechat_article_url(url: str) -> bool:
+    """是否微信公众号文章直链。"""
+    return urllib.parse.urlsplit(url or "").netloc.lower() == "mp.weixin.qq.com"
+
+
+def strip_wechat_chrome(text: str) -> str:
+    """清掉微信整页兜底时带出的阅读器壳、按钮与底部互动条。
+
+    仅用于没命中 `js_content` 容器、走到整页兜底的微信文章；命中容器时
+    容器本身已经是正文，不做这层清洗，免得误删正文里单独成行的词。
+    """
+    kept: list[str] = []
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if _WECHAT_TAIL_NOISE.match(line):
+            break
+        if _WECHAT_HEAD_NOISE.match(line) or _PUNCT_ONLY.fullmatch(line):
+            continue
+        kept.append(line)
+    return "\n".join(kept).strip()
 
 
 def is_wechat_captcha(html: str) -> bool:
@@ -341,9 +374,16 @@ def _balanced_div(html: str, start: int) -> str:
 def extract(html: str) -> tuple[str, str]:
     """抽取正文，返回 (正文, 通道说明)。
 
-    通道顺序：站内专用 → <article> → <main> → 含正文语义的 div 里文本量最大者 → 整页。
-    每次取块都按「文本量」和 `min_chars` 取舍，避免抽到只有一句导语的侧栏。
+    通道顺序：微信正文容器 → 站内专用 → <article> → <main> → 含正文语义的
+    div 里文本量最大者 → 整页。每次取块都按「文本量」和 `min_chars` 取舍，
+    避免抽到只有一句导语的侧栏。
     """
+    m = _WECHAT_BODY_ANCHOR.search(html)
+    if m:
+        block = _balanced_div(html, m.start())
+        text = to_text(block)
+        if text:
+            return text, WECHAT_BODY_CHANNEL
     for anchor in _SITE_ANCHORS:
         m = anchor.search(html)
         if m:
@@ -891,15 +931,23 @@ def main(argv: list[str] | None = None) -> int:
     else:
         body, channel = extract(page)
         meta = inspect(page)
-    if len(body) < min_chars:
+        if channel != WECHAT_BODY_CHANNEL and is_wechat_article_url(original_url):
+            body = strip_wechat_chrome(body)
+    short_wechat = channel == WECHAT_BODY_CHANNEL and len(body.strip()) >= 20
+    if len(body) < min_chars and not short_wechat:
         print(
             f"[失败] 抽取仅 {len(body)} 字符（阈值 {min_chars}，通道：{channel}）——"
             "多半是 JS 渲染页或反爬页，改走 webfetch / 镜像 / 预印本通道",
             file=sys.stderr,
         )
         if body:
+            print(f"[提示] 若确认已是完整正文（如官方短通报），可加 "
+                  f"--min-chars {len(body)} 重跑", file=sys.stderr)
             print(f"[预览] {body[:200]}", file=sys.stderr)
         return 2
+    if short_wechat and len(body) < min_chars:
+        print(f"[短文] 微信正文容器 {len(body)} 字符（低于阈值 {min_chars}），"
+              "按短文保留", file=sys.stderr)
 
     # 发布日兜底：meta / <time> 都没有时，从正文的日期行取（裁剪会删掉该行，故先取）。
     pub_src = "页面 meta"

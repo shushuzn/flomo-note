@@ -298,6 +298,62 @@ try:
     check("十分钟内新建后更新：漏写 --updated 也不拦",
           new2_rc == 0, f"rc={new2_rc}, err={new2_err[:200]!r}")
 
+    # H39 反向：本轮真走覆盖更新、关账却漏写 --updated → 必须拦，否则更新卡会被
+    # 写进报告的「新建」段。独立账本，避免这条拦截把主账本留在未结轮次上。
+    forgot_dir = tmp / "forgot"
+    forgot_dir.mkdir()
+    forgot_ledger = forgot_dir / "rounds.json"
+    _old_ledger_env = os.environ.get("FLOMO_ROUND_LEDGER")
+    os.environ["FLOMO_ROUND_LEDGER"] = str(forgot_ledger)
+    try:
+        _lm.open_round(URL, "/tmp/x.txt")
+        _lm.record_update("MjY0MDk0NDkw")
+        forgot_rc, _, forgot_err = run(["--url", URL, "--objects", "对象甲",
+                                        "--published", "MjY0MDk0NDkw,MjY0MDk0NTEy",
+                                        "--bodies", "none"],
+                                       FLOMO_ROUND_LEDGER=str(forgot_ledger))
+    finally:
+        if _old_ledger_env is None:
+            os.environ.pop("FLOMO_ROUND_LEDGER", None)
+        else:
+            os.environ["FLOMO_ROUND_LEDGER"] = _old_ledger_env
+    check("更新留痕但漏写 --updated 关账被拦",
+          forgot_rc == 1 and "--updated" in forgot_err,
+          f"rc={forgot_rc}, err={forgot_err[:200]!r}")
+
+    # 关账素材账上没开过（直接粘贴或旧轮次被裁）→ 补录一条再关，不能无账可查。
+    backfill_dir = tmp / "backfill"
+    backfill_dir.mkdir()
+    backfill_ledger = backfill_dir / "rounds.json"
+    back_rc, back_out, back_err = run(
+        ["--url", "https://example.com/unopened", "--objects", "对象甲",
+         "--published", "MjY0MDk0NDkw,MjY0MDk0NTEy", "--bodies", "none"],
+        FLOMO_ROUND_LEDGER=str(backfill_ledger))
+    check("未开账素材建卡关账会补录并关闭",
+          back_rc == 0 and "已补录一条并关闭" in back_out,
+          f"rc={back_rc}, out={back_out[:200]!r}, err={back_err[:160]!r}")
+
+    # 本体清点前，标题桩 JSON 损坏要报明确原因，不能落到「本体没有同名卡」。
+    stub_dir = tmp / "stub"
+    stub_dir.mkdir()
+    stub_ledger = stub_dir / "rounds.json"
+    os.environ["FLOMO_ROUND_LEDGER"] = str(stub_ledger)
+    try:
+        _lm.open_round(URL, "/tmp/x.txt")
+        stub_rc, _, stub_err = run(["--url", URL, "--objects", "某条例",
+                                    "--bodies", "某条例",
+                                    "--published", "MjY0MDk0NDkw"],
+                                   FLOMO_ROUND_LEDGER=str(stub_ledger),
+                                   FLOMO_TITLE_STUB="{bad")
+    finally:
+        if _old_ledger_env is None:
+            os.environ.pop("FLOMO_ROUND_LEDGER", None)
+        else:
+            os.environ["FLOMO_ROUND_LEDGER"] = _old_ledger_env
+    check("标题桩 JSON 损坏被明确拦截",
+          stub_rc == 1 and "不是合法 JSON" in stub_err,
+          f"rc={stub_rc}, err={stub_err[:200]!r}")
+
     # 重复关账：同一素材没重新开账就再关一次，必须拒。旧实现账上没有未结轮次时
     # 会「补开一轮再关」，于是连跑三次也能三次成功、屏幕每行都写「已关闭」。
     _rows_before = len(json.loads(LEDGER.read_text(encoding="utf-8"))["rounds"])

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""retire.py 回归用例（离线，纯函数）。
+"""retire.py 回归用例（离线，纯函数与命令行入口）。
 
 退场骨架是「用户按标签批量删卡」的唯一入口，它的形态判据错一次，就会把正文
 写成骨架（内容被永久压掉）或把骨架写成正文（被当成真卡留在库里）。故这里钉住：
@@ -18,7 +18,9 @@
 
 COVERS = ("retire",)
 
+import contextlib
 import importlib.util
+import io
 import sys
 import tempfile
 from pathlib import Path
@@ -104,6 +106,105 @@ def dry_run_checks():
             R.invalidate_cloud_read_caches = original_invalidate
 
 
+def cli_checks():
+    """命令行入口的 --ids/--file/--manifest、去重、失败计数与用法错。
+
+    主干已由 dry_run_checks 覆盖，但 main() 里的入参归并、文件清单、manifest
+    空卡补骨架与退出码此前没有离线用例——参数写错或清单读漏时，真正会执行退场
+    的入口反而没有回归。
+    """
+    body = "#政策/产业<br>\n概念甲\n\n正文若干，用于核对清单与退场。\n"
+
+    class CliFake(FakeClient):
+        def __init__(self, store):
+            super().__init__("")
+            self.store = dict(store)
+            self.calls = []
+
+        def init(self):
+            self.calls.append("init")
+
+        def tool(self, name, args):
+            self.calls.append(name)
+            if name == "memo_batch_get":
+                memos = []
+                for mid in args["ids"]:
+                    if mid in self.store and self.store[mid] is not None:
+                        value = self.store[mid]
+                        memos.append({"id": mid, "content": value,
+                                      "word_count": len(value)})
+                return {"structuredContent": {"memos": memos}}
+            if name == "memo_update":
+                self.store[args["id"]] = args["content"]
+                return {"structuredContent": {"id": args["id"]}}
+            return {"structuredContent": {"ok": True}}
+
+    original = (R.load_token, R.FlomoClient, R.BACKUP_DIR, R.invalidate_cloud_read_caches)
+    R.invalidate_cloud_read_caches = lambda: None
+    with tempfile.TemporaryDirectory() as td:
+        R.BACKUP_DIR = Path(td) / "retire_backup"
+        client = CliFake({"MjAAA": body, "MjBBB": body.replace("概念甲", "概念乙")})
+        R.load_token = lambda: ("token", "test")
+        R.FlomoClient = lambda token: client
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = R.main(["--ids", "MjAAA, MjAAA，MjBBB", "--dry-run"])
+            check("CLI --ids 去重并预览",
+                  rc == 0 and "计划 2 张" in buf.getvalue(), buf.getvalue())
+            check("CLI dry-run 不写云",
+                  "memo_update" not in client.calls and client.store["MjAAA"] == body,
+                  client.calls)
+
+            ids_file = Path(td) / "ids.tsv"
+            ids_file.write_text("MjAAA\t甲\nMjBBB\nMjNONE\n", encoding="utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = R.main(["--file", str(ids_file)])
+            out = buf.getvalue()
+            check("CLI --file 逐张退场并跳过缺失卡",
+                  rc == 0 and "退场 2 张，跳过 1 张，失败 0 张" in out
+                  and client.store["MjAAA"].startswith("#待清理"), out)
+            check("CLI 退场落正文备份",
+                  (R.BACKUP_DIR / "MjAAA.txt").read_text(encoding="utf-8") == body)
+
+            manifest = Path(td) / "manifest.tsv"
+            manifest.write_text("MjCCC\t概念丙\t123\t#标签/一级,#标签/二级\n",
+                                encoding="utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = R.main(["--manifest", str(manifest)])
+            stored = client.store.get("MjCCC", "")
+            check("CLI --manifest 为空卡按清单补骨架",
+                  rc == 0 and stored.startswith("#待清理\n概念丙")
+                  and "原标签：标签/一级、标签/二级；原字数：123" in stored, stored)
+            check("CLI manifest 补骨架不落正文备份",
+                  not (R.BACKUP_DIR / "MjCCC.txt").exists())
+
+            class FailClient(CliFake):
+                def tool(self, name, args):
+                    if name == "memo_update":
+                        raise R.FlomoError("拒绝")
+                    return super().tool(name, args)
+
+            client = FailClient({"MjDDD": body})
+            R.FlomoClient = lambda token: client
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = R.main(["--ids", "MjDDD"])
+            check("CLI 写云被拒计失败并返回 1",
+                  rc == 1 and "失败 1 张" in buf.getvalue(), buf.getvalue())
+
+            try:
+                R.main([])
+                usage_ok = False
+            except R.UsageError:
+                usage_ok = True
+            check("CLI 未给清单抛 UsageError", usage_ok)
+        finally:
+            R.load_token, R.FlomoClient, R.BACKUP_DIR, R.invalidate_cloud_read_caches = original
+
+
 def main():
     skeleton = R.build_skeleton("周永富案", ["时政/反腐", "政策/生态"], 500)
     check("骨架首行是待清理标签", skeleton.splitlines()[0] == "#待清理")
@@ -141,6 +242,7 @@ def main():
     check("标签不对的不认作骨架", FC.is_retire_skeleton("#时政/反腐\n周永富案") is False)
 
     dry_run_checks()
+    cli_checks()
 
     passed = sum(1 for r in RESULTS if r)
     print(f"[结果] {passed}/{len(RESULTS)} 通过")

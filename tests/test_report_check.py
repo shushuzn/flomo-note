@@ -285,6 +285,15 @@ def _run_all() -> int:
     rc = _run(mixed)
     check("新建与更新分段写时放行", rc == 0, f"退出码 {rc}")
 
+    # 9.0 旧开头句把更新并进总卡数 → 必须拦（文档模板不得再写回这种句式）
+    rc = _run(mixed.replace("新建 2 张，更新 1 张。", "建了 3 张卡，更新 1 张。"))
+    check("混合轮把更新并进「建了 N 张」被拦", rc == 1, f"退出码 {rc}")
+    skill_text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+    check("SKILL 报告样板使用新建/更新分写",
+          "新建 3 张，更新 1 张。" in skill_text
+          and "建了 N 张卡，更新 M 张。" not in skill_text,
+          "SKILL.md 开头句仍与 report_check 相反")
+
     # 9a2. 组标题前漏空行：`更新：` 紧贴在上一条明细下面 → 必须拦
     #      （实际发出去的报告就是这样，读者会把更新卡看成新建卡的下级）
     rc = _run(mixed.replace("字\n\n更新：", "字\n更新："))

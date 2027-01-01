@@ -344,6 +344,71 @@ def test_wechat_captcha():
     check("回退在通道说明里可见", "回退" in channel, channel)
 
 
+def test_wechat_short_article():
+    """微信官方短通报：命中 js_content 正文容器时不受整页 300 字阈值拒收。
+
+    旧实现只按整页字数判定，短文会被当成反爬页拦下；绕过阈值后，兜底整页
+    又会把阅读器壳、按钮和底部互动条带进正文。这里同时钉住容器抽取、兜底
+    清洗与失败提示里的可复跑 `--min-chars`。
+    """
+    core = ("据中央纪委国家监委驻中国石油纪检监察组消息：中国石油集团天然气开发"
+            "高级专家何骁涉嫌严重违纪违法，目前正接受中央纪委国家监委驻中国石油"
+            "纪检监察组纪律审查和监察调查。")
+    html = (
+        "<html><body>"
+        f'<div id="js_content"><p>{core}</p><p>来源：中央纪委国家监委网站</p></div>'
+        "<div>预览时标签不可点</div><div>微信扫一扫</div></body></html>"
+    )
+    text, channel = FA.extract(html)
+    check("extract：命中微信正文容器", channel == FA.WECHAT_BODY_CHANNEL, channel)
+    check("extract：正文容器不夹页面壳",
+          core in text and "预览时标签不可点" not in text and "微信扫一扫" not in text,
+          text[:120])
+    check("微信直链识别", FA.is_wechat_article_url("https://mp.weixin.qq.com/s/x")
+          and not FA.is_wechat_article_url("https://weixin.sogou.com/link?url=x"))
+
+    dirty = ("河海新闻\n\n在小说阅读器读本章\n\n去阅读\n\n"
+             f"{core}\n来源：中央纪委国家监委网站\n\n预览时标签不可点\n\n"
+             "微信扫一扫\n关注该公众号\n\n知道了\n\n，\n。")
+    clean = FA.strip_wechat_chrome(dirty)
+    check("strip_wechat_chrome：保留正文与来源",
+          core in clean and "来源：中央纪委国家监委网站" in clean, clean[:160])
+    check("strip_wechat_chrome：裁掉头尾壳与互动条",
+          all(s not in clean for s in ("在小说阅读器读本章", "预览时标签不可点",
+                                       "微信扫一扫", "关注该公众号", "知道了")), clean[-120:])
+
+    real_fetch = FA.fetch
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            FA.fetch = lambda *a, **k: (html, "text/html; charset=utf-8", "直连")
+            out = Path(tmp) / "wechat_short.txt"
+            outbuf, errbuf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(outbuf), contextlib.redirect_stderr(errbuf):
+                code = FA.main(["https://mp.weixin.qq.com/s/shortdemo",
+                                "--no-ledger", "--out", str(out)])
+            got = out.read_text(encoding="utf-8") if out.exists() else ""
+            check("短文：正文容器低于阈值仍落盘",
+                  code == 0 and core in got and "预览时标签" not in got,
+                  (code, errbuf.getvalue()))
+            check("短文：提示说明按短文保留",
+                  "按短文保留" in errbuf.getvalue(), errbuf.getvalue())
+
+            FA.fetch = lambda *a, **k: (
+                "<html><body><p>只有一句话</p></body></html>",
+                "text/html; charset=utf-8", "直连")
+            out2 = Path(tmp) / "too_short.txt"
+            err2 = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err2):
+                code2 = FA.main(["https://example.com/short",
+                                 "--no-ledger", "--out", str(out2)])
+            check("普通短文仍按阈值拦截",
+                  code2 == 2 and not out2.exists(), code2)
+            check("失败提示给出可复跑阈值",
+                  "--min-chars 5" in err2.getvalue(), err2.getvalue())
+        finally:
+            FA.fetch = real_fetch
+
+
 def test_bad_numeric_args():
     """`--timeout abc` / `--min-chars 0` 该抛 `UsageError` 并由入口渲染成一行提示。
 
@@ -639,7 +704,7 @@ if __name__ == "__main__":
                test_extract_article_and_div, test_balanced_div, test_inspect,
                test_short_content_detected, test_lead_trim, test_tail_trim,
                test_published_from_text, test_heading_gap, test_wechat_captcha,
-               test_bad_numeric_args,
+               test_wechat_short_article, test_bad_numeric_args,
                test_url_is_positional, test_arxiv_fulltext_url, test_ledger_guard,
                test_from_file_entry, test_resume_backlog_entry,
                test_backlog_invalid_skip_and_drop, test_term_delegates_to_hunt):

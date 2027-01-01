@@ -29,6 +29,7 @@
 - `legacy_audit` 任职动作正则排除「主任 / 责任」等词中的「任」：此前所有带「主任」的职务卡都会被误判成事件名，补回归用例。
 
 ## [未发布]
+- 报告开头模板与 `report_check` 对齐为「新建 X 张，更新 Y 张」，并补旧开头句拦截与文档一致性用例；`fetch_article` 新增微信 `js_content` 正文容器抽取、短文保留、兜底页面壳清理与 `--min-chars` 复跑提示；`SKILL.md` 明确 H36 仅按本轮素材原文的履历扩职务卡；补 `retire` 的 `--ids`/`--file`/`--manifest` 命令行入口与 `exit_confirm` 关账分支回归用例。
 - `cli_util` 新增原子文本写 `write_text`（`write_json` 复用）及安全读取 `read_json`/`read_json_dict`/`finite_float`；`round_ledger`、`report_check` 改调公共原子写并删除重复实现，`tag_index`、`sop_gate`、`receipt_util`、`postcheck_util`、`flomo_client`、`publish`、`search_web`、`source_hunt`、`incident`、`rss_batch`、`skill_load` 的状态/缓存/凭证/请求/输出 JSON 统一原子落盘。
 - 本地缓存与凭证读取增加结构校验：`flomo_client` 会话缓存、`tag_index`/`sop_gate` 缓存、`receipt_util` 回执、`postcheck_util` 凭证、`skill_load` 凭证与挑战遇非对象根/条目、非列表字段、非数字时间戳或非法 `total` 按未命中/读不出处理并在写入时自愈；修正回执过期提示为「最近一条」。
 - `tag_index` 标签树/标签搜索缓存读改写加进程内锁，避免并发取顶层时互相覆盖丢缓存条目；补并发写入与坏结构回归用例。
