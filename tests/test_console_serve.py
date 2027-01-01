@@ -266,6 +266,11 @@ def main() -> int:
         check("Origin: null 同样被拒", code == 403, f"{code} {text[:80]}")
 
         code, _, text = request(port, "POST", "/api/cloud/validate", draft,
+                                {"Origin": "http://["})
+        check("畸形 Origin 按非法来源返回 403（不抛异常断连）",
+              code == 403 and "Origin" in text, f"{code} {text[:80]}")
+
+        code, _, text = request(port, "POST", "/api/cloud/validate", draft,
                                 {"Origin": f"http://127.0.0.1:{port}"})
         check("同源 Origin 的写请求放行（界面自己的请求）",
               code == 200 and '"ok"' in text, f"{code} {text[:80]}")

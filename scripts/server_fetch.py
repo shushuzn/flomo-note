@@ -25,8 +25,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = PROJECT_ROOT / ".workbuddy" / "remote_fetch.json"
 
 # 远端取页的两步：先原页（拿 HTML，后续抽取器照旧可用），失败再阅读器代理（拿正文）。
-DIRECT_TIMEOUT = 25
-READER_TIMEOUT = 40
+DEFAULT_TIMEOUT = 45.0
 READER_PREFIX = "https://r.jina.ai/"
 _CODE_MARK = "__HTTP_CODE__"
 
@@ -42,6 +41,28 @@ _ENV_KEYS = {
 
 class ServerFetchError(RuntimeError):
     """服务器代理不可用：配置缺失、依赖缺装、连接失败或两次取页都非 200。"""
+
+
+def _int_field(raw, name: str, *, default: int, high: int | None = None) -> int:
+    """解析配置里的正整数：空值用默认，非法值统一报 ServerFetchError。
+
+    配置文件与环境变量都可能把数字写成字符串；裸 `int()` 遇到 `abc` 会把
+    `ValueError` traceback 直接甩给用户，分不清是配置错还是通道故障。
+    """
+    if raw is None or raw == "":
+        value = default
+    elif isinstance(raw, bool):
+        raise ServerFetchError(f"远端配置 {name} 须是正整数，收到 {raw!r}")
+    elif isinstance(raw, int):
+        value = raw
+    elif isinstance(raw, str) and raw.strip().isdigit():
+        value = int(raw.strip())
+    else:
+        raise ServerFetchError(f"远端配置 {name} 须是正整数，收到 {raw!r}")
+    if value <= 0 or (high is not None and value > high):
+        limit = f"1–{high}" if high is not None else "正整数"
+        raise ServerFetchError(f"远端配置 {name} 超出范围（应为 {limit}），收到 {raw!r}")
+    return value
 
 
 def load_config(path: Path | str | None = None) -> dict | None:
@@ -65,18 +86,18 @@ def load_config(path: Path | str | None = None) -> dict | None:
     for key, env in _ENV_KEYS.items():
         val = os.environ.get(env)
         if val:
-            cfg[key] = int(val) if key == "port" and str(val).isdigit() else val
+            cfg[key] = val
     if not cfg:
         return None
     host = str(cfg.get("host") or "").strip()
     if not host:
         raise ServerFetchError("远端配置缺 host")
     cfg["host"] = host
-    cfg["port"] = int(cfg.get("port") or 22)
+    cfg["port"] = _int_field(cfg.get("port"), "port", default=22, high=65535)
     cfg["user"] = str(cfg.get("user") or "root")
     if not cfg.get("password") and not cfg.get("key_path"):
         raise ServerFetchError("远端配置缺 password 或 key_path，无法登录")
-    cfg["max_bytes"] = int(cfg.get("max_bytes") or 524288)
+    cfg["max_bytes"] = _int_field(cfg.get("max_bytes"), "max_bytes", default=524288)
     return cfg
 
 
@@ -163,11 +184,12 @@ _UA = (
 )
 
 
-def fetch(url: str, timeout: float = 45.0, config: dict | None = None, runner=None) -> tuple[str, str, str]:
+def fetch(url: str, timeout: float = DEFAULT_TIMEOUT, config: dict | None = None, runner=None) -> tuple[str, str, str]:
     """经远端服务器取页，返回 (正文, 类型, 通道说明)；类型为 `html` 或 `text`。
 
     顺序：原页 → 阅读器代理。两次都失败才抛错，并把两次的状态码一起写进报错——
     只报「都失败」等于让人自己去猜是哪一步被拦。
+    `timeout` 是每次远端取页的秒数上限，原页与阅读器代理各自计时。
     """
     cfg = config if config is not None else load_config()
     if not cfg:
@@ -176,13 +198,14 @@ def fetch(url: str, timeout: float = 45.0, config: dict | None = None, runner=No
             "或用 FLOMO_REMOTE_HOST / FLOMO_REMOTE_USER / FLOMO_REMOTE_PASSWORD 覆盖"
         )
     run = runner or _ssh_run
+    seconds = max(1, int(timeout))
 
-    code, body, err = _curl(cfg, url, DIRECT_TIMEOUT, run)
+    code, body, err = _curl(cfg, url, seconds, run)
     if code == 200 and body.strip():
         return body, "html", f"远端 {cfg['host']}·原页"
     first = f"原页 HTTP {code or '无响应'}" + (f"（{err.strip()[:60]}）" if err.strip() else "")
 
-    code2, body2, err2 = _curl(cfg, READER_PREFIX + url, READER_TIMEOUT, run)
+    code2, body2, err2 = _curl(cfg, READER_PREFIX + url, seconds, run)
     if code2 == 200 and body2.strip():
         return body2, "text", f"远端 {cfg['host']}·阅读器代理（{first}）"
     raise ServerFetchError(
@@ -198,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("url")
     ap.add_argument("-o", "--out", default=None, help="保存路径，默认打印到 stdout")
     ap.add_argument("--config", default=None, help="远端配置路径")
-    ap.add_argument("--timeout", type=float, default=45.0)
+    ap.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     args = ap.parse_args(argv)
     try:
         text, kind, channel = fetch(args.url, args.timeout, load_config(args.config))

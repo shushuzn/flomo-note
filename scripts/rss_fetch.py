@@ -44,6 +44,22 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
 
+def _pick_link(links: list[tuple[str, str, str]]) -> str:
+    """从条目里的多个 link 选文章地址：优先 alternate，其次任意 alternate。
+
+    Atom 的 entry 常同时带 `rel="alternate"` 与 enclosure/replies 等链接；旧实现
+    按子节点顺序逐次覆盖，后面的附件链接会把文章地址盖掉。没有 rel 的 RSS link
+    与 Atom 默认值都按 alternate 处理。
+    """
+    for rel, mime, href in links:
+        if rel == "alternate" and (not mime or mime == "text/html"):
+            return href
+    for rel, _mime, href in links:
+        if rel == "alternate":
+            return href
+    return links[0][2] if links else ""
+
+
 def parse_feed(raw: bytes) -> list[dict]:
     """解析 RSS 2.0 或 Atom，返回统一形态的条目列表。
 
@@ -61,6 +77,7 @@ def parse_feed(raw: bytes) -> list[dict]:
         if name not in ("item", "entry"):
             continue
         item: dict = {"title": "", "link": "", "author": "", "published": "", "summary": ""}
+        links: list[tuple[str, str, str]] = []
         for child in node:
             cname = _local(child.tag)
             text = (child.text or "").strip()
@@ -68,7 +85,11 @@ def parse_feed(raw: bytes) -> list[dict]:
                 item["title"] = text
             elif cname == "link":
                 # RSS 的 link 是元素文本；Atom 的 link 地址在 href 属性里
-                item["link"] = text or child.attrib.get("href", "")
+                href = text or child.attrib.get("href", "")
+                if href:
+                    rel = (child.attrib.get("rel") or "alternate").strip().lower()
+                    mime = (child.attrib.get("type") or "").strip().lower()
+                    links.append((rel, mime, href))
             elif cname in ("pubDate", "published", "updated", "date"):
                 item["published"] = text
             elif cname in ("creator", "author"):
@@ -79,6 +100,7 @@ def parse_feed(raw: bytes) -> list[dict]:
                 item["author"] = text
             elif cname in ("description", "summary", "encoded"):
                 item["summary"] = _strip_html(text)[:500]
+        item["link"] = _pick_link(links)
         if item["link"]:
             out.append(item)
     return out

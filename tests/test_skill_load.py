@@ -107,6 +107,12 @@ def run_cases():
         (root3 / ".workbuddy" / SL.TOKEN_NAME).write_text(json.dumps(token), encoding="utf-8")
         check("过期凭证被拦", SL.guard(root3) == int(SL.LOAD_BLOCKED))
 
+        # ⑥b 时间戳在未来：不能因为 age 为负就长期放行
+        token["ts"] = int(time.time()) + 3600
+        (root3 / ".workbuddy" / SL.TOKEN_NAME).write_text(json.dumps(token), encoding="utf-8")
+        check("未来时间戳凭证被闸门拦截", SL.guard(root3) == int(SL.LOAD_BLOCKED))
+        check("未来时间戳凭证体检报失效", SL.status(root3) == 1)
+
         # ⑦a 凭证/挑战文件结构损坏：不崩，按未见效处理
         badcred = _fixture(tmp / "badcred")
         os.environ[SL.ROOT_ENV] = str(badcred)
@@ -147,14 +153,25 @@ def run_cases():
               raised and target.read_text(encoding="utf-8") == old_text and not leftovers,
               (raised, leftovers))
 
-        # ⑦b 体检只读：没有凭证时不建任何文件
+        # ⑦b 文档不存在时体检不崩，按失效返回
+        nodoc = tmp / "nodoc"
+        nodoc.mkdir()
+        (nodoc / ".workbuddy").mkdir()
+        (nodoc / ".workbuddy" / SL.TOKEN_NAME).write_text(json.dumps(
+            {"ts": int(time.time()), "sha256": "x", "line": 1}), encoding="utf-8")
+        os.environ[SL.ROOT_ENV] = str(nodoc)
+        check("SKILL.md 不存在时体检不抛异常并报失效", SL.status(nodoc) == 1)
+
+        # ⑦c 体检只读：没有凭证时不建任何文件
         bare = _fixture(tmp / "d")
+        os.environ[SL.ROOT_ENV] = str(bare)
         before = sorted(p.name for p in (bare / ".workbuddy").glob("*")) if (bare / ".workbuddy").exists() else []
         check("体检无凭证退出 1", SL.status(bare) == 1)
         after = sorted(p.name for p in (bare / ".workbuddy").glob("*")) if (bare / ".workbuddy").exists() else []
         check("体检不改状态", before == after, after)
 
         # ⑧ 真文档：挑得出可引用的行，否则闸门永远过不去
+        os.environ[SL.ROOT_ENV] = str(ROOT)
         lines, sha = SL._read_doc(ROOT)
         check("真 SKILL.md 有 sha256", len(sha) == 64)
         check("真 SKILL.md 能挑出引用行", SL._pick_line(lines) > SL.MIN_LINE_INDEX)

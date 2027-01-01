@@ -64,6 +64,21 @@ class ParseFeedTest(unittest.TestCase):
         atom = rss_fetch.parse_feed(ATOM_SAMPLE.encode())[0]
         self.assertEqual(set(rss), set(atom))
 
+    def test_atom_alternate_link_not_overwritten_by_enclosure(self) -> None:
+        raw = (
+            '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">'
+            '<entry><title>甲</title>'
+            '<link rel="alternate" type="text/html" href="http://a/article"/>'
+            '<link rel="enclosure" href="http://a/audio.mp3"/>'
+            '</entry>'
+            '<entry><title>乙</title>'
+            '<link rel="enclosure" href="http://a/video.mp4"/>'
+            '<link rel="alternate" href="http://a/post"/>'
+            '</entry></feed>'
+        ).encode()
+        items = rss_fetch.parse_feed(raw)
+        self.assertEqual([i["link"] for i in items], ["http://a/article", "http://a/post"])
+
     def test_broken_xml_raises_value_error(self) -> None:
         with self.assertRaises(ValueError):
             rss_fetch.parse_feed(b"<not xml")

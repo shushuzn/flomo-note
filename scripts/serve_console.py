@@ -81,6 +81,15 @@ def _hostname_of(value: str) -> str:
     return v.rsplit(":", 1)[0] if ":" in v else v
 
 
+def _origin_hostname(value: str) -> str:
+    """取 Origin 头里的宿主名；畸形 URL 返回空串，由调用方按非法来源拒绝。"""
+    try:
+        parsed = urlparse(value or "")
+    except ValueError:
+        return ""
+    return _hostname_of(parsed.netloc or value or "")
+
+
 def allowed_hostnames(bound: str) -> set[str]:
     """按绑定地址算出可接受的宿主名集合。
 
@@ -214,11 +223,11 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 "Host", self.headers.get("Host", "") or "（缺失）", allowed), "text/plain; charset=utf-8")
             return True
         origin = self.headers.get("Origin")
-        if origin is not None and _hostname_of(urlparse(origin).netloc or origin) not in allowed:
-                self._drain_body()
-                self._send(403, _reject_body("Origin", origin or "（空）", allowed),
-                           "text/plain; charset=utf-8")
-                return True
+        if origin is not None and _origin_hostname(origin) not in allowed:
+            self._drain_body()
+            self._send(403, _reject_body("Origin", origin or "（空）", allowed),
+                       "text/plain; charset=utf-8")
+            return True
         return False
 
     # ---- 静态资源 ------------------------------------------------------- #

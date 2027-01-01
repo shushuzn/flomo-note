@@ -238,6 +238,56 @@ def case_ssh_host_key_policy():
             sys.modules["paramiko"] = old
 
 
+def case_config_numeric_validation():
+    print("[8] 配置里的数值非法时给 ServerFetchError，不放 traceback")
+    _clear_env()
+    os.environ["FLOMO_REMOTE_HOST"] = "10.0.0.9"
+    os.environ["FLOMO_REMOTE_USER"] = "ops"
+    os.environ["FLOMO_REMOTE_PASSWORD"] = "p"
+    for bad, field in (("abc", "port"), ("0", "port"), ("70000", "port")):
+        os.environ["FLOMO_REMOTE_PORT"] = bad
+        try:
+            sf.load_config("/nonexistent/remote_fetch.json")
+            check(f"非法 port={bad} 应当报错", False, "没有抛错")
+        except sf.ServerFetchError as exc:
+            check(f"非法 port={bad} 报 ServerFetchError 并点名 port",
+                  field in str(exc), str(exc))
+    _clear_env()
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as fh:
+        fh.write('{"host":"h","password":"p","max_bytes":"many"}')
+        cfg_path = fh.name
+    try:
+        try:
+            sf.load_config(cfg_path)
+            check("非法 max_bytes 应当报错", False, "没有抛错")
+        except sf.ServerFetchError as exc:
+            check("非法 max_bytes 报 ServerFetchError 并点名 max_bytes",
+                  "max_bytes" in str(exc), str(exc))
+    finally:
+        os.unlink(cfg_path)
+    _clear_env()
+
+
+def case_fetch_uses_timeout():
+    print("[9] timeout 参数真正传进两步远端取页")
+    _clear_env()
+    cfg = {"host": "h", "port": 22, "user": "u", "password": "p", "max_bytes": 4096}
+    seen = []
+
+    def runner(c, cmd, timeout):
+        seen.append((cmd, timeout))
+        if "r.jina.ai" in cmd:
+            return 0, "正文\n" + sf._CODE_MARK + "200", ""
+        return 0, "blocked\n" + sf._CODE_MARK + "403", ""
+
+    sf.fetch("https://example.com/a", timeout=7, config=cfg, runner=runner)
+    check("原页与阅读器各发一次", len(seen) == 2, str(len(seen)))
+    check("原页 curl 使用 -m 7", len(seen) == 2 and " -m 7 " in seen[0][0], seen[:1])
+    check("阅读器 curl 使用 -m 7", len(seen) == 2 and " -m 7 " in seen[1][0], seen[1:2])
+    check("远端 runner 的超时随 timeout 调整", len(seen) == 2 and seen[0][1] == 17 and seen[1][1] == 17,
+          [x[1] for x in seen])
+
+
 def main():
     for case in (
         case_config_missing,
@@ -247,6 +297,8 @@ def main():
         case_both_fail,
         case_fetch_article_gate,
         case_ssh_host_key_policy,
+        case_config_numeric_validation,
+        case_fetch_uses_timeout,
     ):
         case()
     print()

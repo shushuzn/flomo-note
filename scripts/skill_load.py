@@ -220,7 +220,18 @@ def status(root: str | Path | None = None) -> int:
         print("[加载] 凭证读不出来：重新取证")
         return 1
     age = time.time() - ts
-    cur = _sha256(doc_path(base))
+    if age < 0:
+        print("[加载] 凭证时间戳在未来：重新取证")
+        return 1
+    doc = doc_path(base)
+    if not doc.exists():
+        print(f"[加载] 凭证已失效：{DOC_NAME} 不存在")
+        return 1
+    try:
+        cur = _sha256(doc)
+    except OSError:
+        print(f"[加载] 凭证已失效：读不到 {DOC_NAME}")
+        return 1
     same = cur == token.get("sha256")
     if not same:
         print(f"[加载] 凭证已失效：{DOC_NAME} 改过之后没重读")
@@ -247,9 +258,12 @@ def guard(root: str | Path | None = None, *, quiet: bool = False) -> int:
         if token is None or ts is None:
             reason = "凭证读不出来"
         else:
-            if _sha256(doc_path(base)) != token.get("sha256"):
+            age = time.time() - ts
+            if age < 0:
+                reason = "凭证时间戳在未来"
+            elif _sha256(doc_path(base)) != token.get("sha256"):
                 reason = f"{DOC_NAME} 改过之后没重读"
-            elif time.time() - ts > _ttl():
+            elif age > _ttl():
                 reason = f"凭证已过期（上限 {_ttl() / 3600:g} 小时）"
     if not reason:
         return 0
